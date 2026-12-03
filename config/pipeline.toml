@@ -16,7 +16,7 @@ model = "claude-opus-5-5"
 
 [preprocess]
 max_edge_px = 1568      # long edge after resize; Claude downsamples larger images anyway
-ocr_timeout_ms = 400    # OCR is a hint — the request continues without it on timeout
+ocr_timeout_ms = 600    # OCR is a hint — the request continues without it on timeout
 
 [router]
 ocr_code_min_braces = 2

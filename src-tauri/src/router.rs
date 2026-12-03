@@ -67,24 +67,52 @@ pub fn route(p: &Prepared, verify: bool, cfg: &PipelineConfig) -> (Tier, RouteRe
     (Tier::Fast, RouteReason::Default)
 }
 
-const CODE_KEYWORDS: &[&str] = &[
+/// Tokens that rarely appear in prose. OCR (Vision fast level) often misreads brackets —
+/// `{` → `I`, `[` → `l` — so brackets alone are an unreliable signal, and Python has none.
+const CODE_SIGNALS: &[&str] = &[
     "fn ",
     "def ",
     "function ",
     "class ",
-    "return ",
     "import ",
     "#include",
     "public ",
+    "private ",
+    "static ",
     "const ",
     "let ",
+    "var ",
+    "return ",
     "=>",
+    "+=",
+    "-=",
+    "==",
+    "!=",
+    "&&",
+    "||",
+    "++",
+    "->",
+    "::",
+    "console.",
+    "System.out",
+    "printf",
+    "print(",
+    "self.",
+    "elif ",
+    "async ",
+    "await ",
     "SELECT ",
+    " FROM ",
+    "#!/",
+    "</",
+    "// ",
 ];
 
+/// Code if ≥3 distinct signals, or ≥1 signal plus enough braces.
 fn looks_like_code(text: &str, r: &RouterConfig) -> bool {
+    let hits = CODE_SIGNALS.iter().filter(|s| text.contains(*s)).count();
     let braces = text.matches(['{', '}']).count() as u32;
-    braces >= r.ocr_code_min_braces && CODE_KEYWORDS.iter().any(|k| text.contains(k))
+    hits >= 3 || (hits >= 1 && braces >= r.ocr_code_min_braces)
 }
 
 pub fn should_escalate(answer: &str, cfg: &PipelineConfig) -> bool {
@@ -156,6 +184,27 @@ mod tests {
                 &cfg
             )
             .0,
+            Tier::Fast
+        );
+    }
+
+    /// Real Vision fast-level OCR output from the golden set (brackets misread).
+    #[test]
+    fn code_detected_despite_ocr_bracket_errors() {
+        let cfg = test_config();
+        let js = "sum.js\nfunction surnlarr) I\nlet total\nfor Ilet i\ntotal += arrlil\narr. length; i++) {\nreturn total;\nconsole.log(surn(11, 2, 3, 4, 51));\n// p rints NaN";
+        let py = "counl.py\ndef count wordsltext):\ncounts\nfor w in text.splitl):\ncounts Iwl +=\nreturn counts";
+        assert_eq!(
+            route(&prep(Some(js), (1280, 800)), false, &cfg),
+            (Tier::Balanced, RouteReason::Code)
+        );
+        assert_eq!(
+            route(&prep(Some(py), (1280, 800)), false, &cfg),
+            (Tier::Balanced, RouteReason::Code)
+        );
+        let prose = "Visit https://example.com to let us know. We will return your call.";
+        assert_eq!(
+            route(&prep(Some(prose), (1280, 800)), false, &cfg).0,
             Tier::Fast
         );
     }
