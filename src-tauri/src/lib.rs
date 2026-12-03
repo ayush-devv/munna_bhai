@@ -97,20 +97,11 @@ fn start(app: &AppHandle) {
     };
     let _ = state.db.set(db.clone());
 
-    let key = secrets::load_api_key();
-    let llm: Option<Arc<dyn LlmBackend>> =
-        key.as_ref()
-            .and_then(|(k, _)| match LlmClient::build(&cfg, k.clone()) {
-                Ok(c) => Some(Arc::new(c) as Arc<dyn LlmBackend>),
-                Err(e) => {
-                    warn!(%e, "LLM client not built");
-                    None
-                }
-            });
+    let (llm, source) = build_backend(&cfg);
     if let Ok(mut s) = state.startup.lock() {
         s.config_path = Some(path.display().to_string());
         s.has_api_key = llm.is_some();
-        s.key_source = key.map(|(_, src)| src.as_str().to_string());
+        s.key_source = source;
     }
 
     let deps = Deps {
@@ -127,6 +118,37 @@ fn start(app: &AppHandle) {
     // The actor spawns tasks with `tokio::spawn`, so create it inside Tauri's runtime.
     let handle = tauri::async_runtime::block_on(async move { orchestrator::spawn(deps) });
     let _ = state.orch.set(handle);
+}
+
+/// Picks the LLM backend per `[backend] kind`. Returns the backend and a label for the panel.
+fn build_backend(cfg: &config::PipelineConfig) -> (Option<Arc<dyn LlmBackend>>, Option<String>) {
+    use config::BackendKind;
+    let kind = cfg.backend.kind;
+    if kind != BackendKind::ClaudeCode {
+        if let Some((k, src)) = secrets::load_api_key() {
+            match LlmClient::build(cfg, k) {
+                Ok(c) => {
+                    info!(source = src.as_str(), "using Anthropic API backend");
+                    return (Some(Arc::new(c)), Some(src.as_str().to_string()));
+                }
+                Err(e) => warn!(%e, "LLM client not built"),
+            }
+        }
+        if kind == BackendKind::Api {
+            return (None, None);
+        }
+    }
+    match llm::claude_cli::find_claude(cfg.backend.claude_path.as_deref()) {
+        Some(bin) => {
+            info!(bin = %bin.display(), "using Claude Code CLI backend");
+            let b = llm::claude_cli::ClaudeCliBackend::new(cfg, bin);
+            (Some(Arc::new(b)), Some("claude_code".into()))
+        }
+        None => {
+            warn!("no API key and no `claude` executable found");
+            (None, None)
+        }
+    }
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {

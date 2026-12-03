@@ -17,6 +17,33 @@ pub struct PipelineConfig {
     pub cache: CacheConfig,
     #[serde(default)]
     pub db: DbConfig,
+    #[serde(default)]
+    pub backend: BackendConfig,
+}
+
+/// Which LLM backend answers.
+#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendKind {
+    /// API key if one is set, otherwise the local Claude Code CLI.
+    #[default]
+    Auto,
+    /// Anthropic API with an API key (x-api-key).
+    Api,
+    /// The locally installed Claude Code CLI (`claude -p`), using its own login.
+    ClaudeCode,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct BackendConfig {
+    #[serde(default)]
+    pub kind: BackendKind,
+    /// Path to the `claude` executable; empty = search PATH and the usual install dirs.
+    #[serde(default)]
+    pub claude_path: Option<String>,
+    /// Extra flags appended to every `claude -p` call.
+    #[serde(default)]
+    pub claude_extra_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

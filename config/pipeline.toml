@@ -1,6 +1,14 @@
 # Single source of truth for the app (src-tauri) and the evals (evals/run.py).
 # Changing anything here changes its sha256 — the eval gate then requires a re-baseline.
 
+[backend]
+# "auto"        → API key if set, otherwise the local Claude Code CLI (your Claude login)
+# "api"         → Anthropic API key only
+# "claude_code" → always the local `claude -p` (no API key needed; uses your plan's limits)
+kind = "auto"
+claude_path = ""          # empty = find `claude` on PATH / ~/.local/bin / ~/.claude/local
+claude_extra_args = []
+
 [anthropic]
 base_url = "https://api.anthropic.com"   # host-locked in code; anything else fails at startup
 max_tokens = 1024

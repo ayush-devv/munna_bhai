@@ -20,7 +20,13 @@ the last answer once on a stronger model.
 
 ## First run
 
-1. **API key.** Enter your Anthropic API key in the panel; it is stored in the OS keychain (macOS Keychain /
+1. **Backend: Claude Code or API key.** With no API key set, the app answers through your locally installed
+   Claude Code CLI (`claude -p`), using its own login and your plan's usage limits. Install `claude` and run
+   `/login` once. Claude Code handles its token itself; the app never reads it. Expect about 1–3 s more latency
+   per answer than the API. Choose explicitly with `[backend] kind = "auto" | "api" | "claude_code"` in
+   `config/pipeline.toml`.
+
+   **API key (optional, faster).** Enter your Anthropic API key in the panel; it is stored in the OS keychain (macOS Keychain /
    Windows Credential Manager). Alternatively, set `ANTHROPIC_API_KEY` in the environment before the first launch
    and it is saved to the keychain. If the env key and the keychain key differ, the env key is used for that
    session and a warning is logged; the keychain is never silently overwritten.
