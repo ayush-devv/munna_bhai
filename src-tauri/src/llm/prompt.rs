@@ -2,124 +2,168 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
 use crate::config::PipelineConfig;
-use crate::preprocess::{OcrText, Prepared};
-use crate::store::session::Turn;
+use crate::store::session::PromptContext;
 
-/// Build Anthropic Messages API body (non-streaming fields included for tests).
-pub fn build_messages_body(
-    cfg: &PipelineConfig,
-    prepared: &Prepared,
-    history: &[Turn],
-    user_note: &str,
-    model: &str,
-    stream: bool,
-) -> Value {
+pub const DEFAULT_QUESTION: &str = "Answer the most prominent question or task on screen.";
+
+/// Builds a Messages API body.
+///
+/// Layout (stable prefix first, so follow-ups on the same capture hit the prompt cache):
+///   system
+///   [earlier captures as user/assistant text pairs]
+///   user: [image (cache_control), OCR hint + first question]
+///   assistant / user … follow-up exchanges on this capture
+///   user: current question (only when it isn't the first exchange)
+pub fn build_messages_body(cfg: &PipelineConfig, ctx: &PromptContext, model: &str) -> Value {
     let mut messages: Vec<Value> = Vec::new();
-    for t in history {
+
+    for p in &ctx.prior {
         messages.push(json!({
             "role": "user",
-            "content": format!(
-                "Prior READ: {}\nOCR: {}\nAssistant answer: {}",
-                t.read_line, t.ocr_text, t.answer
-            )
+            "content": format!("[Earlier capture] {}", if p.read_line.is_empty() { "(screen)" } else { &p.read_line }),
         }));
+        messages.push(json!({ "role": "assistant", "content": p.answer }));
     }
 
-    let ocr_hint = prepared
-        .ocr
-        .as_ref()
-        .map(|OcrText(s)| s.as_str())
-        .unwrap_or("");
-    let b64 = STANDARD.encode(&prepared.webp);
-    let user_content = vec![
-        json!({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": "image/webp",
-                "data": b64,
-            }
-        }),
-        json!({
-            "type": "text",
-            "text": format!(
-                "OCR hint:\n<ocr>{ocr_hint}</ocr>\nUser note: {user_note}"
-            )
-        }),
-    ];
-    messages.push(json!({ "role": "user", "content": user_content }));
+    let first_question = ctx
+        .exchanges
+        .first()
+        .map(|e| e.question.as_str())
+        .unwrap_or(ctx.question.as_str());
+
+    let mut capture_text = String::new();
+    if let Some(ocr) = ctx.prepared.ocr.as_ref().filter(|o| !o.0.trim().is_empty()) {
+        capture_text.push_str("OCR hint (may contain errors):\n<ocr>\n");
+        capture_text.push_str(&ocr.0);
+        capture_text.push_str("\n</ocr>\n");
+    }
+    capture_text.push_str(&question_text(first_question));
+
+    messages.push(json!({
+        "role": "user",
+        "content": [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": ctx.prepared.media_type,
+                    "data": STANDARD.encode(&ctx.prepared.image),
+                },
+                "cache_control": { "type": "ephemeral" }
+            },
+            { "type": "text", "text": capture_text }
+        ]
+    }));
+
+    for (i, ex) in ctx.exchanges.iter().enumerate() {
+        messages.push(json!({ "role": "assistant", "content": ex.answer }));
+        // The question after exchange i is exchange i+1's question, or the current one.
+        let next_q = ctx
+            .exchanges
+            .get(i + 1)
+            .map(|e| e.question.as_str())
+            .unwrap_or(ctx.question.as_str());
+        messages.push(json!({ "role": "user", "content": question_text(next_q) }));
+    }
 
     json!({
         "model": model,
-        "max_tokens": 1024,
-        "stream": stream,
-        "system": [{
-            "type": "text",
-            "text": cfg.prompt.system,
-            "cache_control": { "type": "ephemeral" }
-        }],
+        "max_tokens": cfg.anthropic.max_tokens,
+        "stream": true,
+        "system": cfg.prompt.system,
         "messages": messages,
     })
+}
+
+fn question_text(q: &str) -> String {
+    let q = q.trim();
+    if q.is_empty() {
+        DEFAULT_QUESTION.to_string()
+    } else {
+        format!("User question: {q}")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::test_config;
+    use crate::preprocess::{OcrText, Prepared};
+    use crate::store::session::{Exchange, PriorSummary};
     use bytes::Bytes;
-    use crate::config::{
-        AnthropicConfig, CacheConfig, DbConfig, PipelineConfig, PreprocessConfig, PromptConfig,
-        RouterConfig, TierConfig, TierModel, TimeoutConfig,
-    };
-    use crate::preprocess::Prepared;
 
-    fn cfg() -> PipelineConfig {
-        PipelineConfig {
-            anthropic: AnthropicConfig {
-                base_url: "https://api.anthropic.com".into(),
+    fn ctx(exchanges: Vec<Exchange>, question: &str) -> PromptContext {
+        PromptContext {
+            prior: vec![PriorSummary {
+                read_line: "a terminal".into(),
+                answer: "old answer".into(),
+            }],
+            prepared: Prepared {
+                image: Bytes::from_static(b"img"),
+                media_type: "image/webp",
+                ocr: Some(OcrText("x = 1".into())),
+                hash: 7,
+                dims: (10, 10),
             },
-            tier: TierConfig {
-                fast: TierModel {
-                    model: "claude-haiku".into(),
-                },
-                balanced: TierModel {
-                    model: "sonnet".into(),
-                },
-                deep: TierModel {
-                    model: "opus".into(),
-                },
-            },
-            preprocess: PreprocessConfig {
-                max_edge_px: 1568,
-                webp_quality: 85.0,
-                ocr_timeout_ms: 80,
-            },
-            router: RouterConfig {
-                ocr_code_min_braces: 1,
-                word_count_balanced: 400,
-                escalate_phrases: vec![],
-            },
-            timeouts: TimeoutConfig {
-                request_total_ms: 20000,
-                llm_retry_max: 3,
-            },
-            prompt: PromptConfig {
-                system: "You are a screen assistant.".into(),
-            },
-            cache: CacheConfig { ttl_secs: 1800 },
-            db: DbConfig { purge_days: 7 },
+            exchanges,
+            question: question.into(),
         }
     }
 
+    fn roles(body: &Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     #[test]
-    fn snapshot_shape() {
-        let p = Prepared {
-            webp: Bytes::from_static(b"webp"),
-            ocr: None,
-            hash: 1,
-            dims: (10, 10),
-        };
-        let body = build_messages_body(&cfg(), &p, &[], "", "claude-haiku", true);
+    fn first_question_shape() {
+        let body = build_messages_body(&test_config(), &ctx(vec![], ""), "m");
+        assert_eq!(roles(&body), ["user", "assistant", "user"]);
+        let cap = &body["messages"][2]["content"];
+        assert_eq!(cap[0]["type"], "image");
+        assert_eq!(cap[0]["source"]["media_type"], "image/webp");
+        assert_eq!(cap[0]["cache_control"]["type"], "ephemeral");
+        let text = cap[1]["text"].as_str().unwrap();
+        assert!(text.contains("<ocr>\nx = 1\n</ocr>"));
+        assert!(text.ends_with(DEFAULT_QUESTION));
         assert_eq!(body["stream"], true);
-        assert!(body["messages"].is_array());
+        assert_eq!(body["model"], "m");
+    }
+
+    #[test]
+    fn followups_alternate_and_end_with_user() {
+        let ex = vec![
+            Exchange {
+                question: "".into(),
+                answer: "A1".into(),
+            },
+            Exchange {
+                question: "why?".into(),
+                answer: "A2".into(),
+            },
+        ];
+        let body = build_messages_body(&test_config(), &ctx(ex, "and then?"), "m");
+        assert_eq!(
+            roles(&body),
+            [
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "user"
+            ]
+        );
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs[4]["content"], "User question: why?");
+        assert_eq!(msgs[6]["content"], "User question: and then?");
+        // The image turn is identical to the first-question request → cacheable prefix.
+        let first = build_messages_body(&test_config(), &ctx(vec![], ""), "m");
+        assert_eq!(msgs[2], first["messages"][2]);
     }
 }

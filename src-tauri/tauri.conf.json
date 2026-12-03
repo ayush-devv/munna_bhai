@@ -7,24 +7,29 @@
     "beforeDevCommand": "npm run dev --prefix ../ui",
     "devUrl": "http://localhost:5173",
     "beforeBuildCommand": "npm run build --prefix ../ui",
-    "frontendDist": "../ui/panel/dist"
+    "frontendDist": "../ui/dist"
   },
   "app": {
     "withGlobalTauri": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "panel",
+        "url": "panel/index.html",
         "title": "Screen Assistant",
-        "width": 480,
+        "width": 440,
         "height": 640,
         "resizable": true,
-        "visible": true
+        "visible": true,
+        "alwaysOnTop": true
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self' http://localhost:5173; script-src 'self' 'unsafe-inline' http://localhost:5173; style-src 'self' 'unsafe-inline' http://localhost:5173; img-src 'self' data: http://localhost:5173; connect-src ipc: http://ipc.localhost ws://localhost:5173 http://localhost:5173; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       "capabilities": [
-        "default"
+        "panel",
+        "selector"
       ]
     }
   },
@@ -38,8 +43,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../config/pipeline.toml": "config/pipeline.toml"
+    },
     "macOS": {
-      "infoPlist": "Info.plist"
+      "infoPlist": "Info.plist",
+      "entitlements": "Entitlements.plist",
+      "minimumSystemVersion": "13.0",
+      "hardenedRuntime": true
     }
   },
   "plugins": {}

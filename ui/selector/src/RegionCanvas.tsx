@@ -1,67 +1,114 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 type Point = { x: number; y: number };
+type Box = { x: number; y: number; w: number; h: number };
+
+const MIN_SIZE = 4;
 
 export function RegionCanvas() {
   const start = useRef<Point | null>(null);
-  const [box, setBox] = useState<{
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  } | null>(null);
+  const busy = useRef(false);
+  const [box, setBox] = useState<Box | null>(null);
 
-  const onDown = (e: React.PointerEvent) => {
+  const reset = () => {
+    start.current = null;
+    setBox(null);
+  };
+
+  const send = useCallback(async (cmd: string, args?: Record<string, unknown>) => {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      await invoke(cmd, args);
+    } catch (e) {
+      console.error(`${cmd} failed`, e);
+    } finally {
+      busy.current = false;
+      reset();
+    }
+  }, []);
+
+  const cancel = useCallback(() => void send("region_cancel"), [send]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancel();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cancel]);
+
+  const boxFrom = (e: React.PointerEvent): Box | null => {
+    const s = start.current;
+    if (!s) return null;
+    return {
+      x: Math.min(s.x, e.clientX),
+      y: Math.min(s.y, e.clientY),
+      w: Math.abs(e.clientX - s.x),
+      h: Math.abs(e.clientY - s.y),
+    };
+  };
+
+  const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
     start.current = { x: e.clientX, y: e.clientY };
     setBox({ x: e.clientX, y: e.clientY, w: 0, h: 0 });
   };
 
-  const onMove = (e: React.PointerEvent) => {
-    if (!start.current) return;
-    const x0 = start.current.x;
-    const y0 = start.current.y;
-    setBox({
-      x: Math.min(x0, e.clientX),
-      y: Math.min(y0, e.clientY),
-      w: Math.abs(e.clientX - x0),
-      h: Math.abs(e.clientY - y0),
+  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const b = boxFrom(e);
+    if (b) setBox(b);
+  };
+
+  const onUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const b = boxFrom(e);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (!b || b.w < MIN_SIZE || b.h < MIN_SIZE) {
+      reset();
+      return;
+    }
+    start.current = null;
+    setBox(b);
+    void send("region_selected", {
+      rect: { x: b.x, y: b.y, width: b.w, height: b.h },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
     });
   };
 
-  const confirm = useCallback(async () => {
-    if (!box || box.w < 4 || box.h < 4) return;
-    await invoke("region_selected", {
-      display: 0,
-      rect: { x: box.x, y: box.y, width: box.w, height: box.h },
-    });
-  }, [box]);
-
   return (
     <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        cursor: "crosshair",
-        background: "rgba(0,0,0,0.35)",
-      }}
+      className="overlay"
       onPointerDown={onDown}
       onPointerMove={onMove}
-      onPointerUp={() => void confirm()}
+      onPointerUp={onUp}
+      onPointerCancel={reset}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        cancel();
+      }}
     >
+      {!box && <div className="hint">Drag to select · Esc to cancel</div>}
       {box && (
-        <div
-          style={{
-            position: "fixed",
-            left: box.x,
-            top: box.y,
-            width: box.w,
-            height: box.h,
-            border: "2px solid #3b6cff",
-            background: "rgba(59,108,255,0.15)",
-            pointerEvents: "none",
-          }}
-        />
+        <>
+          <div
+            className="selection"
+            style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+          />
+          <div
+            className="size-label"
+            style={{ left: box.x, top: Math.max(0, box.y - 22) }}
+          >
+            {Math.round(box.w)} × {Math.round(box.h)}
+          </div>
+        </>
       )}
     </div>
   );

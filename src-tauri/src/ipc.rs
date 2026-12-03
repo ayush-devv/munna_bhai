@@ -1,138 +1,293 @@
+//! UI events (Rust → webview) and commands (webview → Rust).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use uuid::Uuid;
 
-use crate::capture::Rect;
+use crate::capture::{CaptureTarget, CssRect, DisplayRef, PermissionState};
+use crate::llm::Usage;
 use crate::orchestrator::messages::OrchMsg;
-use crate::orchestrator::state::StatusUi;
-use crate::AppState;
+use crate::orchestrator::OrchestratorHandle;
+use crate::store::db::{DbHandle, HistoryItem};
 
-#[derive(Clone, Serialize)]
-pub struct AnswerStartPayload {
-    pub req_id: Uuid,
-    pub model: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum StatusUi {
+    Idle,
+    Capturing,
+    Thinking,
+    Escalating,
 }
 
-#[derive(Clone, Serialize)]
-pub struct AnswerDeltaPayload {
-    pub req_id: Uuid,
-    pub text: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestKind {
+    Capture,
+    FollowUp,
+    Escalation,
 }
 
-#[derive(Clone, Serialize)]
-pub struct AnswerDonePayload {
-    pub req_id: Uuid,
-    pub usage: crate::llm::Usage,
-    pub ttft_ms: u64,
-    pub total_ms: u64,
+/// Every event the panel can receive. Each answer-related event carries the `req_id`
+/// announced by `RequestStart`; the panel ignores ids it hasn't adopted.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UiEvent {
+    Status {
+        status: StatusUi,
+    },
+    RequestStart {
+        req_id: Uuid,
+        kind: RequestKind,
+        question: String,
+    },
+    AnswerStart {
+        req_id: Uuid,
+        model: String,
+        cached: bool,
+    },
+    AnswerDelta {
+        req_id: Uuid,
+        text: String,
+    },
+    AnswerDone {
+        req_id: Uuid,
+        usage: Usage,
+        ttft_ms: u64,
+        total_ms: u64,
+        cached: bool,
+    },
+    AnswerError {
+        req_id: Uuid,
+        kind: String,
+        message: String,
+        retryable: bool,
+    },
+    Notice {
+        req_id: Uuid,
+        message: String,
+    },
 }
 
-#[derive(Clone, Serialize)]
-pub struct AnswerErrorPayload {
-    pub req_id: Uuid,
-    pub kind: String,
-    pub message: String,
-    pub retryable: bool,
+impl UiEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            UiEvent::Status { .. } => "status",
+            UiEvent::RequestStart { .. } => "request:start",
+            UiEvent::AnswerStart { .. } => "answer:start",
+            UiEvent::AnswerDelta { .. } => "answer:delta",
+            UiEvent::AnswerDone { .. } => "answer:done",
+            UiEvent::AnswerError { .. } => "answer:error",
+            UiEvent::Notice { .. } => "notice",
+        }
+    }
 }
 
-pub fn emit_status(app: &AppHandle, status: StatusUi) {
-    let _ = app.emit("status", status);
+pub trait UiSink: Send + Sync {
+    fn emit(&self, ev: UiEvent);
 }
 
-pub fn emit_answer_start(app: &AppHandle, p: AnswerStartPayload) {
-    let _ = app.emit("answer:start", p);
+/// Emits only to the panel window (the selector never needs answer events).
+pub struct TauriSink(pub AppHandle);
+
+impl UiSink for TauriSink {
+    fn emit(&self, ev: UiEvent) {
+        let _ = self.0.emit_to("panel", ev.name(), &ev);
+    }
 }
 
-pub fn emit_answer_delta(app: &AppHandle, req_id: Uuid, text: &str) {
-    let _ = app.emit(
-        "answer:delta",
-        AnswerDeltaPayload {
-            req_id,
-            text: text.to_string(),
-        },
-    );
+#[cfg(test)]
+pub mod mock {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct RecordingSink(pub Mutex<Vec<UiEvent>>);
+
+    impl UiSink for RecordingSink {
+        fn emit(&self, ev: UiEvent) {
+            self.0.lock().unwrap().push(ev);
+        }
+    }
+
+    impl RecordingSink {
+        pub fn events(&self) -> Vec<UiEvent> {
+            self.0.lock().unwrap().clone()
+        }
+    }
 }
 
-pub fn emit_answer_done(app: &AppHandle, req_id: Uuid, usage: crate::llm::Usage, ttft_ms: u64, total_ms: u64) {
-    let _ = app.emit(
-        "answer:done",
-        AnswerDonePayload {
-            req_id,
-            usage,
-            ttft_ms,
-            total_ms,
-        },
-    );
+// ───────────────────────────── app state ─────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StartupStatus {
+    pub config_error: Option<String>,
+    pub config_path: Option<String>,
+    pub has_api_key: bool,
+    pub key_source: Option<String>,
 }
 
-pub fn emit_answer_error(app: &AppHandle, p: AnswerErrorPayload) {
-    let _ = app.emit("answer:error", p);
+pub struct AppState {
+    pub orch: OnceLock<OrchestratorHandle>,
+    pub db: OnceLock<DbHandle>,
+    pub startup: Mutex<StartupStatus>,
+    /// Selector window label → the display it covers.
+    pub selectors: Mutex<HashMap<String, DisplayRef>>,
+    pub capturer: Arc<dyn crate::capture::Capturer>,
+    pub cfg: OnceLock<Arc<crate::config::PipelineConfig>>,
 }
 
-fn orch_tx(state: &AppState) -> Option<tokio::sync::mpsc::UnboundedSender<OrchMsg>> {
-    state
-        .orch
-        .0
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|h| h.tx.clone()))
+impl AppState {
+    pub fn send(&self, msg: OrchMsg) -> Result<(), String> {
+        let h = self
+            .orch
+            .get()
+            .ok_or("Not ready — see setup message in the panel")?;
+        h.tx.send(msg)
+            .map_err(|_| "orchestrator stopped".to_string())
+    }
+}
+
+// ───────────────────────────── commands ─────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct AppStatus {
+    #[serde(flatten)]
+    pub startup: StartupStatus,
+    pub permission: PermissionState,
+    pub debug: bool,
+}
+
+#[tauri::command]
+pub fn get_app_status(state: State<'_, AppState>) -> AppStatus {
+    AppStatus {
+        startup: state.startup.lock().map(|s| s.clone()).unwrap_or_default(),
+        permission: state.capturer.check_permission(),
+        debug: cfg!(debug_assertions),
+    }
 }
 
 #[tauri::command]
 pub fn ask_followup(state: State<'_, AppState>, text: String) -> Result<(), String> {
-    let tx = orch_tx(&state).ok_or("orchestrator not ready")?;
-    tx.send(OrchMsg::FollowUp { text })
-        .map_err(|e| e.to_string())
-}
-
-#[derive(Deserialize)]
-pub struct FeedbackArgs {
-    pub req_id: Uuid,
-    pub value: i32,
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Type a question first".into());
+    }
+    if text.chars().count() > 4000 {
+        return Err("Question is too long (max 4000 characters)".into());
+    }
+    state.send(OrchMsg::FollowUp {
+        text: text.to_string(),
+    })
 }
 
 #[tauri::command]
 pub fn feedback(state: State<'_, AppState>, req_id: Uuid, value: i32) -> Result<(), String> {
-    let tx = orch_tx(&state).ok_or("orchestrator not ready")?;
-    tx.send(OrchMsg::Feedback { req_id, value })
-        .map_err(|e| e.to_string())
-}
-
-#[derive(Deserialize)]
-pub struct RegionArgs {
-    pub display: u32,
-    pub rect: Rect,
+    if !matches!(value, -1 | 1) {
+        return Err("feedback must be 1 or -1".into());
+    }
+    state.send(OrchMsg::Feedback { req_id, value })
 }
 
 #[tauri::command]
-pub fn region_selected(app: tauri::AppHandle, state: State<'_, AppState>, display: u32, rect: Rect) -> Result<(), String> {
-    let tx = orch_tx(&state).ok_or("orchestrator not ready")?;
-    crate::trigger::region::RegionController::close_selector(&app);
-    tx.send(OrchMsg::RegionReady { display, rect })
-        .map_err(|e| e.to_string())
+pub fn cancel_request(state: State<'_, AppState>) -> Result<(), String> {
+    state.send(OrchMsg::Cancel)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Viewport {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Called by a selector window. The display is derived from the calling window's label,
+/// never trusted from the payload.
+#[tauri::command]
+pub fn region_selected(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    rect: CssRect,
+    viewport: Viewport,
+) -> Result<(), String> {
+    let display = state
+        .selectors
+        .lock()
+        .map_err(|_| "state poisoned")?
+        .get(window.label())
+        .copied()
+        .ok_or("unknown selector window")?;
+    let valid = |v: f64| v.is_finite() && v >= 0.0;
+    if ![
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        viewport.width,
+        viewport.height,
+    ]
+    .into_iter()
+    .all(valid)
+    {
+        return Err("invalid rectangle".into());
+    }
+    crate::trigger::region::close_all(&app);
+    state.send(OrchMsg::Trigger {
+        target: CaptureTarget::Region {
+            display,
+            rect,
+            viewport: (viewport.width, viewport.height),
+        },
+        verify: false,
+    })
 }
 
 #[tauri::command]
-pub fn dev_trigger(state: State<'_, AppState>, mode: String) -> Result<(), String> {
-    use crate::capture::CaptureTarget;
-    use crate::send_hotkey_action;
-    use crate::trigger::hotkeys::HotkeyAction;
-    let action = match mode.as_str() {
-        "a" => HotkeyAction::ActiveWindow,
-        "s" => HotkeyAction::Display,
-        "v" => HotkeyAction::Verify,
-        _ => {
-            let tx = orch_tx(&state).ok_or("orchestrator not ready")?;
-            tx.send(OrchMsg::Trigger {
-                target: CaptureTarget::Display(0),
-                verify: false,
-            })
-            .map_err(|e| e.to_string())?;
-            return Ok(());
-        }
-    };
-    send_hotkey_action(&state, action);
+pub fn region_cancel(app: AppHandle) {
+    crate::trigger::region::close_all(&app);
+}
+
+#[tauri::command]
+pub async fn get_history(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<Vec<HistoryItem>, String> {
+    let db = state.db.get().cloned().ok_or("history unavailable")?;
+    Ok(db.history(limit.unwrap_or(20)).await)
+}
+
+#[tauri::command]
+pub fn set_api_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
+    let key = key.trim().to_string();
+    if !(key.starts_with("sk-ant-")
+        && key.len() > 20
+        && key.is_ascii()
+        && !key.contains(char::is_whitespace))
+    {
+        return Err("That doesn't look like an Anthropic API key (sk-ant-…)".into());
+    }
+    let cfg = state.cfg.get().cloned().ok_or("config not loaded")?;
+    let client =
+        crate::llm::client::LlmClient::build(&cfg, key.clone()).map_err(|e| e.to_string())?;
+    crate::secrets::store_api_key(&key).map_err(|e| format!("Couldn't save to keychain: {e}"))?;
+    state.send(OrchMsg::SetBackend(Some(Arc::new(client))))?;
+    if let Ok(mut s) = state.startup.lock() {
+        s.has_api_key = true;
+        s.key_source = Some("keychain".into());
+    }
     Ok(())
+}
+
+#[tauri::command]
+pub fn request_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::capture::request_permission()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
 }
 
 #[tauri::command]
@@ -146,21 +301,49 @@ pub fn open_permission_settings() -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("ms-settings:privacy")
+        std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "start",
+                "",
+                "ms-settings:privacy-graphicscaptureprogrammatic",
+            ])
             .spawn()
             .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
-pub struct AppState {
-    pub orch: std::sync::Arc<crate::MutexOrch>,
-    pub cfg: std::sync::Arc<crate::config::PipelineConfig>,
-    pub region: std::sync::Arc<std::sync::Mutex<crate::trigger::region::RegionController>>,
+/// Dev-only: trigger a capture from the panel. Refused in release builds.
+#[tauri::command]
+pub fn dev_trigger(app: AppHandle, mode: String) -> Result<(), String> {
+    if !cfg!(debug_assertions) {
+        return Err("not available".into());
+    }
+    let action = match mode.as_str() {
+        "a" => crate::trigger::hotkeys::HotkeyAction::ActiveWindow,
+        "v" => crate::trigger::hotkeys::HotkeyAction::Verify,
+        "r" => crate::trigger::hotkeys::HotkeyAction::Region,
+        _ => crate::trigger::hotkeys::HotkeyAction::Display,
+    };
+    crate::trigger::hotkeys::dispatch(&app, action);
+    Ok(())
 }
 
-impl AppState {
-    pub fn set_orch(&self, orch: crate::orchestrator::OrchestratorHandle) {
-        *self.orch.0.lock().expect("orch lock") = Some(orch);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_serialize_with_type_tag() {
+        let ev = UiEvent::RequestStart {
+            req_id: Uuid::nil(),
+            kind: RequestKind::FollowUp,
+            question: "q".into(),
+        };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["type"], "request_start");
+        assert_eq!(v["kind"], "follow_up");
+        assert_eq!(ev.name(), "request:start");
     }
 }

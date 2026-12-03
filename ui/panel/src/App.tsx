@@ -1,93 +1,260 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import {
+  api,
+  errMsg,
+  subscribe,
+  type AnswerErrorEvent,
+  type AppStatus,
+  type DevMode,
+  type HistoryItem,
+  type RequestKind,
+  type Status,
+} from "./api";
 import { StatusBar } from "./StatusBar";
 import { AnswerView } from "./AnswerView";
 import { FollowUpBox } from "./FollowUpBox";
-import { Setup } from "./Setup";
+import { ApiKeyForm, PermissionCard } from "./Setup";
 import { History } from "./History";
 
-type Status = "Idle" | "Capturing" | "Thinking" | "CacheHit";
+const HISTORY_LIMIT = 20;
+
+type FeedbackState = "none" | "up" | "down";
 
 export default function App() {
+  const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
+  const [appStatusError, setAppStatusError] = useState<string | null>(null);
+
   const [status, setStatus] = useState<Status>("Idle");
+  const activeReqId = useRef<string | null>(null);
+  const [reqId, setReqId] = useState<string | null>(null);
+  const [kind, setKind] = useState<RequestKind | null>(null);
+  const [question, setQuestion] = useState<string | null>(null);
   const [answer, setAnswer] = useState("");
   const [model, setModel] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [needsPermission, setNeedsPermission] = useState(false);
-  const activeReqId = useRef<string | null>(null);
+  const [cached, setCached] = useState(false);
+  const [ttftMs, setTtftMs] = useState<number | null>(null);
+  const [totalMs, setTotalMs] = useState<number | null>(null);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<AnswerErrorEvent | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackState>("none");
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const resetForReq = useCallback((reqId: string) => {
-    activeReqId.current = reqId;
-    setAnswer("");
-    setError(null);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      setAppStatus(await api.getAppStatus());
+      setAppStatusError(null);
+    } catch (e) {
+      setAppStatusError(errMsg(e));
+    }
   }, []);
 
-  useEffect(() => {
-    const unsubs: Array<() => void> = [];
-    const setup = async () => {
-      unsubs.push(
-        await listen<Status>("status", (e) => setStatus(e.payload)),
-      );
-      unsubs.push(
-        await listen<{ req_id: string; model: string }>("answer:start", (e) => {
-          resetForReq(e.payload.req_id);
-          setModel(e.payload.model);
-        }),
-      );
-      unsubs.push(
-        await listen<{ req_id: string; text: string }>("answer:delta", (e) => {
-          const current = activeReqId.current;
-          if (current && e.payload.req_id !== current) return;
-          if (!current) activeReqId.current = e.payload.req_id;
-          setAnswer((prev) => prev + e.payload.text);
-        }),
-      );
-      unsubs.push(
-        await listen<{ req_id: string; message: string; kind: string }>(
-          "answer:error",
-          (e) => {
-            if (activeReqId.current && e.payload.req_id !== activeReqId.current)
-              return;
-            setError(e.payload.message);
-            if (e.payload.kind === "permission") setNeedsPermission(true);
-          },
-        ),
-      );
-    };
-    void setup();
-    return () => unsubs.forEach((u) => u());
-  }, [resetForReq]);
+  const refreshHistory = useCallback(async () => {
+    try {
+      setHistory(await api.getHistory(HISTORY_LIMIT));
+      setHistoryError(null);
+    } catch (e) {
+      setHistoryError(errMsg(e));
+    }
+  }, []);
 
-  const sendFollowUp = async (text: string) => {
-    if (!text.trim()) return;
-    await invoke("ask_followup", { text });
+  // App status on mount + whenever the window regains focus.
+  useEffect(() => {
+    void refreshStatus();
+    void refreshHistory();
+    const onFocus = () => void refreshStatus();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshStatus, refreshHistory]);
+
+  // Backend events. Only request:start adopts a new active req_id.
+  useEffect(() => {
+    const isActive = (id: string) => id === activeReqId.current;
+    return subscribe({
+      status: (p) => {
+        const s = typeof p === "string" ? (p as Status) : p.status;
+        if (s) setStatus(s);
+      },
+      "request:start": (p) => {
+        activeReqId.current = p.req_id;
+        setReqId(p.req_id);
+        setKind(p.kind);
+        setQuestion(p.question ?? null);
+        setAnswer("");
+        setModel("");
+        setCached(false);
+        setTtftMs(null);
+        setTotalMs(null);
+        setDone(false);
+        setError(null);
+        setNotice(null);
+        setFeedback("none");
+        setActionError(null);
+      },
+      "answer:start": (p) => {
+        if (!isActive(p.req_id)) return;
+        setModel(p.model);
+        setCached(p.cached);
+      },
+      "answer:delta": (p) => {
+        if (!isActive(p.req_id)) return;
+        setAnswer((prev) => prev + p.text);
+      },
+      "answer:done": (p) => {
+        if (!isActive(p.req_id)) return;
+        setDone(true);
+        setTtftMs(p.ttft_ms ?? null);
+        setTotalMs(p.total_ms ?? null);
+        if (p.cached) setCached(true);
+        void refreshHistory();
+      },
+      "answer:error": (p) => {
+        if (!isActive(p.req_id)) return;
+        setError(p);
+        if (p.kind === "permission" || p.kind === "config" || p.kind === "auth") {
+          void refreshStatus();
+        }
+      },
+      notice: (p) => {
+        if (!isActive(p.req_id)) return;
+        setNotice(p.message);
+      },
+    });
+  }, [refreshHistory, refreshStatus]);
+
+  const sendFeedback = async (value: 1 | -1) => {
+    const id = activeReqId.current;
+    if (!id || !done || feedback !== "none") return;
+    setFeedback(value === 1 ? "up" : "down");
+    setActionError(null);
+    try {
+      await api.feedback(id, value);
+      void refreshHistory();
+    } catch (e) {
+      setFeedback("none");
+      setActionError(errMsg(e));
+    }
   };
 
-  const feedback = async (value: number) => {
-    if (!activeReqId.current) return;
-    await invoke("feedback", { req_id: activeReqId.current, value });
+  const cancel = async () => {
+    try {
+      await api.cancelRequest();
+    } catch (e) {
+      setActionError(errMsg(e));
+    }
+  };
+
+  const devTrigger = async (mode: DevMode) => {
+    try {
+      await api.devTrigger(mode);
+    } catch (e) {
+      setActionError(errMsg(e));
+    }
+  };
+
+  const showKeyForm =
+    (appStatus != null && !appStatus.has_api_key) ||
+    error?.kind === "config" ||
+    error?.kind === "auth";
+  const showPermission = appStatus?.permission === "Denied" || error?.kind === "permission";
+
+  const onKeySaved = () => {
+    void refreshStatus();
+    if (error?.kind === "config" || error?.kind === "auth") setError(null);
   };
 
   return (
     <div className="app">
-      <StatusBar status={status} model={model} />
-      {needsPermission && <Setup onDismiss={() => setNeedsPermission(false)} />}
-      {error && <div className="setup">{error}</div>}
-      <AnswerView text={answer} />
-      <History />
-      <div className="actions">
-        <button type="button" onClick={() => invoke("dev_trigger", { mode: "s" })}>
-          Capture display (dev)
-        </button>
-        <button type="button" onClick={() => feedback(1)}>
-          👍
-        </button>
-        <button type="button" onClick={() => feedback(-1)}>
-          👎
-        </button>
-      </div>
-      <FollowUpBox onSend={sendFollowUp} />
+      <StatusBar
+        status={status}
+        model={model}
+        cached={cached}
+        ttftMs={done ? ttftMs : null}
+        totalMs={done ? totalMs : null}
+        onCancel={() => void cancel()}
+      />
+
+      {appStatus?.config_error && (
+        <div className="banner banner-fatal">
+          <div className="card-title">Configuration error — the assistant can't run</div>
+          <div className="mono">{appStatus.config_error}</div>
+          {appStatus.config_path && (
+            <div className="muted small">Config file: {appStatus.config_path}</div>
+          )}
+        </div>
+      )}
+      {appStatusError && <div className="error-text">Could not load app status: {appStatusError}</div>}
+
+      {showKeyForm && <ApiKeyForm onSaved={onKeySaved} />}
+      {showPermission && <PermissionCard onChanged={() => void refreshStatus()} />}
+
+      <main className="main">
+        {kind === "escalation" && !error && !answer && (
+          <div className="muted small">Escalating to a stronger model…</div>
+        )}
+        {kind === "follow_up" && question && <div className="question">{question}</div>}
+        {notice && <div className="notice">{notice}</div>}
+
+        {error && (
+          <div className="error-box">
+            <div>{error.message}</div>
+            {error.retryable && (
+              <div className="muted small">Retry: press the hotkey again or ask a follow-up.</div>
+            )}
+          </div>
+        )}
+
+        <AnswerView
+          text={answer}
+          placeholder={reqId == null && !error ? "Press a hotkey to ask about your screen." : undefined}
+        />
+
+        {reqId != null && (
+          <div className="feedback row">
+            <button
+              type="button"
+              className={`btn-icon${feedback === "up" ? " active" : ""}`}
+              disabled={!done || feedback !== "none"}
+              onClick={() => void sendFeedback(1)}
+              title="Good answer"
+            >
+              👍
+            </button>
+            <button
+              type="button"
+              className={`btn-icon${feedback === "down" ? " active" : ""}`}
+              disabled={!done || feedback !== "none"}
+              onClick={() => void sendFeedback(-1)}
+              title="Bad answer — ask a stronger model"
+            >
+              👎
+            </button>
+            {feedback === "down" && <span className="muted small">Asking a stronger model…</span>}
+            {feedback === "up" && <span className="muted small">Thanks!</span>}
+          </div>
+        )}
+        {actionError && <div className="error-text">{actionError}</div>}
+      </main>
+
+      <FollowUpBox />
+
+      <History items={history} error={historyError} />
+
+      {appStatus?.debug && (
+        <div className="dev row">
+          <span className="muted small">dev:</span>
+          {(["a", "s", "v", "r"] as DevMode[]).map((m) => (
+            <button key={m} type="button" className="btn-small" onClick={() => void devTrigger(m)}>
+              {m.toUpperCase()}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <footer className="hotkeys">⌥A window · ⌥S display · ⌥V verify (deep model) · ⌥R region</footer>
     </div>
   );
 }

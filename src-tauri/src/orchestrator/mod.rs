@@ -1,548 +1,780 @@
+//! The orchestrator actor.
+//!
+//! One task owns all request state. It never awaits slow work: capture, preprocessing and the
+//! LLM stream run as spawned tasks that report back through the same channel, tagged with the
+//! `req_id` they belong to. Any message whose `req_id` is not the active request is dropped, so
+//! a cancelled request can never touch its successor.
+
 pub mod messages;
-pub mod state;
+#[cfg(test)]
+mod tests;
 
-use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tauri::AppHandle;
-use tokio::sync::mpsc::{self as tokio_mpsc, UnboundedReceiver};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
+use tracing::{debug, info};
 use uuid::Uuid;
 
-use crate::capture::{CaptureError, CaptureTarget, Capturer};
+use crate::capture::{CaptureError, CaptureTarget, Capturer, RawFrame};
 use crate::config::PipelineConfig;
-use crate::ipc::{
-    emit_answer_delta, emit_answer_done, emit_answer_error, emit_answer_start, emit_status,
-    AnswerErrorPayload, AnswerStartPayload,
-};
-use crate::llm::client::LlmClient;
-use crate::llm::{LlmError, TokenEvent, Usage};
-use crate::orchestrator::messages::OrchMsg;
-use crate::orchestrator::state::{OrchestratorState, StatusUi};
-use crate::preprocess::{prepare_fast_hash, prepare_miss_path, Prepared};
+use crate::ipc::{RequestKind, StatusUi, UiEvent, UiSink};
+use crate::llm::prompt::build_messages_body;
+use crate::llm::{LlmBackend, LlmError, LlmRequest, TokenEvent, Usage};
+use crate::preprocess::{self, hash::frame_key, PrepError};
 use crate::router::{route, should_escalate, Tier};
 use crate::store::cache::{AnswerCache, CachedAnswer};
-use crate::store::db::{self, MetricRow};
-use crate::store::session::Session;
+use crate::store::db::{DbHandle, DbMsg, TurnRow};
+use crate::store::session::{read_line, Session};
+use messages::{OrchMsg, PrepOutcome};
 
+const WATCHDOG_TICK: Duration = Duration::from_millis(250);
+const REGION_SETTLE: Duration = Duration::from_millis(120);
+
+pub struct Deps {
+    pub cfg: Arc<PipelineConfig>,
+    pub ui: Arc<dyn UiSink>,
+    pub capturer: Arc<dyn Capturer>,
+    pub llm: Option<Arc<dyn LlmBackend>>,
+    pub cache: Arc<AnswerCache>,
+    pub db: DbHandle,
+}
+
+#[derive(Clone)]
 pub struct OrchestratorHandle {
-    pub tx: tokio_mpsc::UnboundedSender<OrchMsg>,
+    pub tx: UnboundedSender<OrchMsg>,
 }
 
-pub fn spawn(
-    app: AppHandle,
-    cfg: Arc<PipelineConfig>,
-    llm: Arc<Option<LlmClient>>,
-    cache: Arc<AnswerCache>,
-    metrics_tx: Sender<MetricRow>,
-    capturer: Arc<dyn Capturer>,
-) -> OrchestratorHandle {
-    let (tx, rx) = tokio_mpsc::unbounded_channel();
-    tokio::spawn(run(
-        app,
-        cfg,
-        llm,
-        cache,
-        metrics_tx,
-        capturer,
-        rx,
-    ));
-    OrchestratorHandle { tx }
+/// Spawns the actor on the current tokio runtime.
+pub fn spawn(deps: Deps) -> OrchestratorHandle {
+    let (tx, rx) = unbounded_channel();
+    let handle = OrchestratorHandle { tx: tx.clone() };
+    tokio::spawn(run(Actor::new(deps, tx), rx));
+    handle
 }
 
-struct ActiveRequest {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Capturing,
+    Preparing,
+    Streaming,
+}
+
+struct Active {
     req_id: Uuid,
     cancel: CancellationToken,
     started: Instant,
-    tier: Tier,
-    prepared: Option<Prepared>,
-    answer_buf: String,
-    escalated: bool,
-    capture_target: String,
+    kind: RequestKind,
+    stage: Stage,
+    verify: bool,
+    target: &'static str,
+    tier: Option<Tier>,
+    model: String,
+    question: String,
+    /// Position of this answer in the current capture's exchanges.
+    index: usize,
+    capture_hash: Option<u64>,
+    /// Whether the final answer may be written to the screen cache.
+    cacheable: bool,
+    answer: String,
 }
 
-struct Runtime {
-    state: OrchestratorState,
-    session: Session,
-    active: Option<ActiveRequest>,
-    last_verify: bool,
-    last_target: CaptureTarget,
-}
-
-async fn run(
-    app: AppHandle,
-    cfg: Arc<PipelineConfig>,
-    llm: Arc<Option<LlmClient>>,
-    cache: Arc<AnswerCache>,
-    metrics_tx: Sender<MetricRow>,
-    capturer: Arc<dyn Capturer>,
-    mut rx: UnboundedReceiver<OrchMsg>,
-) {
-    let mut rt = Runtime {
-        state: OrchestratorState::Idle,
-        session: Session::default(),
-        active: None,
-        last_verify: false,
-        last_target: CaptureTarget::Display(0),
-    };
-
-    let mut watchdog = tokio::time::interval(Duration::from_secs(1));
-
-    loop {
-        tokio::select! {
-            msg = rx.recv() => {
-                let Some(msg) = msg else { break };
-                handle_msg(&app, &cfg, &llm, &cache, &metrics_tx, &capturer, &mut rt, msg).await;
-            }
-            _ = watchdog.tick() => {
-                check_watchdog(&app, &cfg, &mut rt);
-            }
-        }
-    }
-}
-
-fn check_watchdog(app: &AppHandle, cfg: &PipelineConfig, rt: &mut Runtime) {
-    let Some(active) = rt.active.as_ref() else {
-        return;
-    };
-    let elapsed = active.started.elapsed().as_millis() as u64;
-    if elapsed > cfg.timeouts.request_total_ms {
-        let req_id = active.req_id;
-        cancel_active(rt);
-        emit_answer_error(
-            app,
-            AnswerErrorPayload {
-                req_id,
-                kind: "timeout".into(),
-                message: "Request took too long".into(),
-                retryable: true,
-            },
-        );
-        rt.state = OrchestratorState::Idle;
-        emit_status(app, StatusUi::Idle);
-    }
-}
-
-fn cancel_active(rt: &mut Runtime) {
-    if let Some(active) = rt.active.take() {
-        active.cancel.cancel();
-    }
-}
-
-fn start_request(
-    rt: &mut Runtime,
-    tier: Tier,
-    prepared: Option<Prepared>,
-    capture_target: String,
-) -> Uuid {
-    cancel_active(rt);
-    let req_id = Uuid::new_v4();
-    rt.active = Some(ActiveRequest {
-        req_id,
-        cancel: CancellationToken::new(),
-        started: Instant::now(),
-        tier,
-        prepared,
-        answer_buf: String::new(),
-        escalated: false,
-        capture_target,
-    });
-    req_id
-}
-
-fn record_metric(metrics_tx: &Sender<MetricRow>, req_id: Uuid, stage: &str, ms: i64, target: &str) {
-    let _ = metrics_tx.send(MetricRow {
-        req_id: req_id.to_string(),
-        stage: stage.to_string(),
-        ms,
-        ts: db::open()
-            .ok()
-            .map(|_| 0)
-            .unwrap_or(0),
-        capture_target: Some(target.to_string()),
-    });
-}
-
-async fn handle_msg(
-    app: &AppHandle,
-    cfg: &Arc<PipelineConfig>,
-    llm: &Arc<Option<LlmClient>>,
-    cache: &Arc<AnswerCache>,
-    metrics_tx: &Sender<MetricRow>,
-    capturer: &Arc<dyn Capturer>,
-    rt: &mut Runtime,
-    msg: OrchMsg,
-) {
-    match msg {
-        OrchMsg::Trigger { target, verify } => {
-            rt.last_target = target.clone();
-            rt.last_verify = verify;
-            cancel_active(rt);
-            rt.state = OrchestratorState::Capturing;
-            emit_status(app, StatusUi::Capturing);
-            let cap = capturer.clone();
-            let target_clone = target;
-            let permit = capturer.check_permission();
-            if permit == crate::capture::PermissionState::Denied {
-                emit_answer_error(
-                    app,
-                    AnswerErrorPayload {
-                        req_id: Uuid::new_v4(),
-                        kind: "permission".into(),
-                        message: "Screen recording permission required".into(),
-                        retryable: false,
-                    },
-                );
-                rt.state = OrchestratorState::Idle;
-                emit_status(app, StatusUi::Idle);
-                return;
-            }
-            let start = Instant::now();
-            match cap.capture(target_clone.clone()).await {
-                Ok(frame) => {
-                    record_metric(
-                        metrics_tx,
-                        Uuid::new_v4(),
-                        "capture",
-                        start.elapsed().as_millis() as i64,
-                        &format!("{target_clone:?}"),
-                    );
-                    handle_msg(
-                        app,
-                        cfg,
-                        llm,
-                        cache,
-                        metrics_tx,
-                        capturer,
-                        rt,
-                        OrchMsg::FrameReady(frame),
-                    )
-                    .await;
-                }
-                Err(CaptureError::PermissionDenied) => {
-                    emit_answer_error(
-                        app,
-                        AnswerErrorPayload {
-                            req_id: Uuid::new_v4(),
-                            kind: "permission".into(),
-                            message: "Screen recording permission required".into(),
-                            retryable: false,
-                        },
-                    );
-                    rt.state = OrchestratorState::Idle;
-                    emit_status(app, StatusUi::Idle);
-                }
-                Err(e) => {
-                    warn!(?e, "capture failed, fallback display");
-                    let fallback = CaptureTarget::Display(0);
-                    if let Ok(frame) = cap.capture(fallback).await {
-                        handle_msg(
-                            app,
-                            cfg,
-                            llm,
-                            cache,
-                            metrics_tx,
-                            capturer,
-                            rt,
-                            OrchMsg::FrameReady(frame),
-                        )
-                        .await;
-                    } else {
-                        rt.state = OrchestratorState::Idle;
-                        emit_status(app, StatusUi::Idle);
-                    }
-                }
-            }
-        }
-        OrchMsg::RegionReady { display, rect } => {
-            handle_msg(
-                app,
-                cfg,
-                llm,
-                cache,
-                metrics_tx,
-                capturer,
-                rt,
-                OrchMsg::Trigger {
-                    target: CaptureTarget::Region { display, rect },
-                    verify: rt.last_verify,
-                },
-            )
-            .await;
-        }
-        OrchMsg::FollowUp { text } => {
-            rt.session.set_follow_up_note(text);
-            let Some(prepared) = rt.session.last_prepared().cloned() else {
-                emit_answer_error(
-                    app,
-                    AnswerErrorPayload {
-                        req_id: Uuid::new_v4(),
-                        kind: "state".into(),
-                        message: "No prior capture for follow-up".into(),
-                        retryable: false,
-                    },
-                );
-                return;
-            };
-            let tier = route(&prepared, rt.last_verify, cfg);
-            let req_id = start_request(rt, tier, Some(prepared), "followup".into());
-            rt.state = OrchestratorState::Requesting;
-            emit_status(app, StatusUi::Thinking);
-            begin_llm(
-                app,
-                cfg,
-                llm,
-                cache,
-                metrics_tx,
-                rt,
-                req_id,
-                tier,
-                prepared,
-            )
-            .await;
-        }
-        OrchMsg::FrameReady(frame) => {
-            rt.state = OrchestratorState::Preprocessing;
-            emit_status(app, StatusUi::Thinking);
-            let start = Instant::now();
-            let (hash, _partial) = prepare_fast_hash(&frame, cfg).await;
-            if let Some(hit) = cache.get(hash) {
-                rt.state = OrchestratorState::CacheServe;
-                emit_status(app, StatusUi::CacheHit);
-                let req_id = Uuid::new_v4();
-                emit_answer_start(
-                    app,
-                    AnswerStartPayload {
-                        req_id,
-                        model: hit.model.clone(),
-                    },
-                );
-                emit_answer_delta(&app, req_id, &hit.text);
-                emit_answer_done(app, req_id, Usage::default(), 0, start.elapsed().as_millis() as u64);
-                rt.state = OrchestratorState::Idle;
-                emit_status(app, StatusUi::Idle);
-                return;
-            }
-            let prepared = prepare_miss_path(frame, cfg).await;
-            rt.session.set_last_prepared(prepared.clone());
-            handle_msg(
-                app,
-                cfg,
-                llm,
-                cache,
-                metrics_tx,
-                capturer,
-                rt,
-                OrchMsg::PreparedReady(prepared),
-            )
-            .await;
-        }
-        OrchMsg::PreparedReady(prepared) => {
-            let tier = route(&prepared, rt.last_verify, cfg);
-            let req_id = start_request(
-                rt,
-                tier,
-                Some(prepared.clone()),
-                format!("{:?}", rt.last_target),
-            );
-            rt.state = OrchestratorState::Requesting;
-            begin_llm(
-                app,
-                cfg,
-                llm,
-                cache,
-                metrics_tx,
-                rt,
-                req_id,
-                tier,
-                prepared,
-            )
-            .await;
-        }
-        OrchMsg::Token(event) => {
-            dispatch_token(app, cfg, cache, rt, event).await;
-        }
-        OrchMsg::Feedback { req_id, value } => {
-            if let Ok(conn) = db::open() {
-                let _ = db::set_feedback(&conn, &req_id.to_string(), value);
-            }
-            if value < 0 {
-                if let Some(active) = rt.active.as_ref() {
-                    if active.req_id == req_id && !active.escalated {
-                        if let Some(prepared) = active.prepared.clone() {
-                            let next = active.tier.escalate();
-                            let new_id = start_request(
-                                rt,
-                                next,
-                                Some(prepared.clone()),
-                                active.capture_target.clone(),
-                            );
-                            rt.active.as_mut().map(|a| a.escalated = true);
-                            begin_llm(
-                                app,
-                                cfg,
-                                llm,
-                                cache,
-                                metrics_tx,
-                                rt,
-                                new_id,
-                                next,
-                                prepared,
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
-        }
-        OrchMsg::TickWatchdog => check_watchdog(app, cfg, rt),
-        #[cfg(test)]
-        OrchMsg::TestInject(e) => dispatch_token(app, cfg, cache, rt, e).await,
-    }
-}
-
-async fn begin_llm(
-    app: &AppHandle,
-    cfg: &Arc<PipelineConfig>,
-    llm: &Arc<Option<LlmClient>>,
-    _cache: &Arc<AnswerCache>,
-    _metrics_tx: &Sender<MetricRow>,
-    rt: &mut Runtime,
+#[derive(Clone)]
+struct Completed {
     req_id: Uuid,
     tier: Tier,
-    prepared: Prepared,
-) {
-    let Some(client) = llm.as_ref() else {
-        emit_answer_error(
-            app,
-            AnswerErrorPayload {
-                req_id,
-                kind: "config".into(),
-                message: "API key not configured".into(),
-                retryable: false,
-            },
-        );
-        rt.state = OrchestratorState::Idle;
-        emit_status(app, StatusUi::Idle);
-        return;
-    };
-  let cancel = rt
-        .active
-        .as_ref()
-        .map(|a| a.cancel.clone())
-        .unwrap_or_default();
-    let history = rt.session.turns_for_prompt();
-    let note = rt.session.follow_up_note().to_string();
-    let mut token_rx = client.spawn_stream(cfg, &prepared, &history, &note, tier, req_id, cancel);
-    rt.state = OrchestratorState::Streaming;
-    while let Some(ev) = token_rx.recv().await {
-        dispatch_token(app, cfg, _cache, rt, ev).await;
-        if matches!(rt.state, OrchestratorState::Idle) {
-            break;
-        }
-    }
+    question: String,
+    index: usize,
+    capture_hash: u64,
+    cacheable: bool,
+    escalated: bool,
 }
 
-async fn dispatch_token(
-    app: &AppHandle,
-    cfg: &Arc<PipelineConfig>,
-    cache: &Arc<AnswerCache>,
-    rt: &mut Runtime,
-    event: TokenEvent,
-) {
-    match event {
-        TokenEvent::Start { req_id, model } => {
-            emit_answer_start(
-                app,
-                AnswerStartPayload { req_id, model },
-            );
-        }
-        TokenEvent::Delta(text) => {
-            if let Some(active) = rt.active.as_mut() {
-                active.answer_buf.push_str(&text);
-                emit_answer_delta(app, active.req_id, &text);
-            }
-        }
-        TokenEvent::Done(usage) => {
-            let (req_id, buf, tier, prepared, hash) = if let Some(active) = rt.active.take() {
-                let hash = active.prepared.as_ref().map(|p| p.hash).unwrap_or(0);
-                (
-                    active.req_id,
-                    active.answer_buf,
-                    active.tier,
-                    active.prepared,
-                    hash,
-                )
-            } else {
-                return;
-            };
-            let total = usage.input_tokens; // placeholder timing
-            let ttft = 0u64;
-            emit_answer_done(app, req_id, usage, ttft, total);
+struct Actor {
+    deps: Deps,
+    tx: UnboundedSender<OrchMsg>,
+    session: Session,
+    active: Option<Active>,
+    last_completed: Option<Completed>,
+    /// Frame of a cache-hit capture, kept so a follow-up can be prepared lazily.
+    pending_frame: Option<(u64, Arc<RawFrame>)>,
+}
 
-            let read_line = buf.lines().next().unwrap_or("").to_string();
-            if let Some(p) = prepared {
-                rt.session.push_turn(
-                    read_line.clone(),
-                    p.ocr.clone(),
-                    buf.clone(),
-                    p.webp.clone(),
-                );
-                cache.put(
-                    hash,
-                    CachedAnswer {
-                        model: tier.model(cfg).to_string(),
-                        text: buf.clone(),
-                        read_line: read_line.clone(),
-                    },
-                );
-                if let Ok(conn) = db::open() {
-                    let _ = db::insert_turn(
-                        &conn,
-                        &req_id.to_string(),
-                        hash,
-                        tier.model(cfg),
-                        &read_line,
-                        &p.ocr.as_ref().map(|o| o.0.as_str()).unwrap_or(""),
-                        &buf,
-                    );
+async fn run(mut actor: Actor, mut rx: UnboundedReceiver<OrchMsg>) {
+    let mut tick = tokio::time::interval(WATCHDOG_TICK);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    actor.status(StatusUi::Idle);
+    loop {
+        tokio::select! {
+            msg = rx.recv() => match msg {
+                Some(m) => actor.handle(m),
+                None => break,
+            },
+            _ = tick.tick() => actor.check_watchdog(),
+        }
+    }
+    actor.cancel_active();
+    debug!("orchestrator stopped");
+}
+
+impl Actor {
+    fn new(deps: Deps, tx: UnboundedSender<OrchMsg>) -> Self {
+        Self {
+            deps,
+            tx,
+            session: Session::default(),
+            active: None,
+            last_completed: None,
+            pending_frame: None,
+        }
+    }
+
+    // ───────────────────────────── dispatch ─────────────────────────────
+
+    fn handle(&mut self, msg: OrchMsg) {
+        match msg {
+            OrchMsg::Trigger { target, verify } => self.on_trigger(target, verify),
+            OrchMsg::FollowUp { text } => self.on_followup(text),
+            OrchMsg::Feedback { req_id, value } => self.on_feedback(req_id, value),
+            OrchMsg::Cancel => {
+                if self.active.is_some() {
+                    self.cancel_active();
+                    self.status(StatusUi::Idle);
                 }
             }
-            rt.state = OrchestratorState::Idle;
-            emit_status(app, StatusUi::Idle);
+            OrchMsg::SetBackend(b) => self.deps.llm = b,
+            OrchMsg::CaptureDone { req_id, result, ms } => {
+                if self.is_active(req_id, Stage::Capturing) {
+                    self.on_capture_done(result, ms);
+                }
+            }
+            OrchMsg::PrepDone { req_id, result } => {
+                if self.is_active(req_id, Stage::Preparing) {
+                    self.on_prep_done(result);
+                }
+            }
+            OrchMsg::Stream { req_id, ev } => {
+                if self.is_active(req_id, Stage::Streaming) {
+                    self.on_stream(ev);
+                }
+            }
         }
-        TokenEvent::Error(e) => {
-            let req_id = rt.active.take().map(|a| a.req_id).unwrap_or_else(Uuid::new_v4);
-            let (kind, retryable) = match e {
-                LlmError::Offline => ("offline", false),
-                LlmError::RateLimit => ("rate_limit", true),
-                LlmError::Server => ("server", true),
-                LlmError::Cancelled => ("cancelled", true),
-                _ => ("error", false),
+    }
+
+    fn is_active(&self, req_id: Uuid, stage: Stage) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.req_id == req_id && a.stage == stage)
+    }
+
+    // ───────────────────────────── triggers ─────────────────────────────
+
+    fn on_trigger(&mut self, target: CaptureTarget, verify: bool) {
+        let label = target.label();
+        let req_id = self.begin(
+            RequestKind::Capture,
+            String::new(),
+            verify,
+            label,
+            Stage::Capturing,
+        );
+        self.status(StatusUi::Capturing);
+        let a = self.active.as_ref().expect("just started");
+        let (cancel, capturer, tx) = (
+            a.cancel.clone(),
+            self.deps.capturer.clone(),
+            self.tx.clone(),
+        );
+        tokio::spawn(async move {
+            if matches!(target, CaptureTarget::Region { .. }) {
+                // Selector overlays were just closed; let the compositor drop them first.
+                tokio::time::sleep(REGION_SETTLE).await;
+            }
+            let t = Instant::now();
+            let result = tokio::select! {
+                _ = cancel.cancelled() => return,
+                r = capturer.capture(target) => r,
             };
-            emit_answer_error(
-                app,
-                AnswerErrorPayload {
+            let ms = t.elapsed().as_millis() as u64;
+            let _ = tx.send(OrchMsg::CaptureDone { req_id, result, ms });
+        });
+    }
+
+    fn on_followup(&mut self, text: String) {
+        let (Some(index), Some(hash)) = (self.session.next_index(), self.session.current_hash())
+        else {
+            let req_id = self.begin(
+                RequestKind::FollowUp,
+                text,
+                false,
+                "followup",
+                Stage::Preparing,
+            );
+            self.fail(
+                req_id,
+                "state",
+                "Capture something first (⌥S, ⌥A or ⌥R).".into(),
+                false,
+            );
+            return;
+        };
+        self.begin(
+            RequestKind::FollowUp,
+            text,
+            false,
+            "followup",
+            Stage::Preparing,
+        );
+        if let Some(a) = self.active.as_mut() {
+            a.index = index;
+            a.capture_hash = Some(hash);
+            a.cacheable = false;
+        }
+        self.status(StatusUi::Thinking);
+        if self.session.current_prepared().is_some() {
+            self.route_and_stream();
+        } else if let Some((_, frame)) = self.pending_frame.clone().filter(|(h, _)| *h == hash) {
+            self.spawn_prepare(frame, hash);
+        } else {
+            let req_id = self.active.as_ref().map(|a| a.req_id).unwrap_or_default();
+            self.fail(
+                req_id,
+                "state",
+                "That capture expired — capture again.".into(),
+                false,
+            );
+        }
+    }
+
+    fn on_feedback(&mut self, req_id: Uuid, value: i32) {
+        self.deps.db.send(DbMsg::Feedback {
+            id: req_id.to_string(),
+            value,
+        });
+        if value >= 0 {
+            return;
+        }
+        let Some(c) = self.last_completed.clone().filter(|c| c.req_id == req_id) else {
+            return;
+        };
+        if c.escalated {
+            return;
+        }
+        if c.cacheable {
+            // Never serve an answer the user rejected, even if the escalation is cancelled.
+            self.deps.cache.evict(c.capture_hash);
+        }
+        self.escalate(c);
+    }
+
+    // ───────────────────────────── stage results ─────────────────────────────
+
+    fn on_capture_done(&mut self, result: Result<RawFrame, CaptureError>, ms: u64) {
+        let (req_id, target, verify, cancel) = {
+            let a = self.active.as_ref().expect("checked by caller");
+            (a.req_id, a.target, a.verify, a.cancel.clone())
+        };
+        let frame = match result {
+            Ok(f) => f,
+            Err(CaptureError::PermissionDenied) => {
+                return self.fail(
                     req_id,
-                    kind: kind.into(),
-                    message: format!("{e}"),
-                    retryable,
+                    "permission",
+                    "Screen Recording permission is required. Grant it in System Settings, then try again.".into(),
+                    false,
+                )
+            }
+            Err(e) => return self.fail(req_id, "capture", e.to_string(), true),
+        };
+        self.deps
+            .db
+            .metric(&req_id.to_string(), "capture", ms, target, None);
+        if let Some(note) = &frame.note {
+            self.deps.ui.emit(UiEvent::Notice {
+                req_id,
+                message: note.clone(),
+            });
+        }
+        if let Some(a) = self.active.as_mut() {
+            a.stage = Stage::Preparing;
+        }
+        self.status(StatusUi::Thinking);
+
+        let (tx, cache, cfg) = (
+            self.tx.clone(),
+            self.deps.cache.clone(),
+            self.deps.cfg.clone(),
+        );
+        let frame = Arc::new(frame);
+        tokio::spawn(async move {
+            let work = async {
+                let t = Instant::now();
+                let f = frame.clone();
+                let hash =
+                    tokio::task::spawn_blocking(move || frame_key(&f.rgba, f.width, f.height))
+                        .await
+                        .map_err(|e| PrepError::Encode(e.to_string()))?;
+                let hash_ms = t.elapsed().as_millis() as u64;
+                // Verify always asks the deep model; everything else may be served from cache.
+                if !verify {
+                    if let Some(answer) = cache.get(hash) {
+                        return Ok(PrepOutcome::Hit {
+                            hash,
+                            answer,
+                            frame,
+                            hash_ms,
+                        });
+                    }
+                }
+                let (prepared, timings) = preprocess::prepare(frame, hash, &cfg.preprocess).await?;
+                Ok(PrepOutcome::Miss {
+                    prepared,
+                    timings,
+                    hash_ms,
+                })
+            };
+            let result = tokio::select! {
+                _ = cancel.cancelled() => return,
+                r = work => r,
+            };
+            let _ = tx.send(OrchMsg::PrepDone { req_id, result });
+        });
+    }
+
+    fn on_prep_done(&mut self, result: Result<PrepOutcome, PrepError>) {
+        let (req_id, kind, target) = {
+            let a = self.active.as_ref().expect("checked by caller");
+            (a.req_id, a.kind, a.target)
+        };
+        let id = req_id.to_string();
+        match result {
+            Err(e) => self.fail(req_id, "preprocess", e.to_string(), true),
+            Ok(PrepOutcome::Hit {
+                hash,
+                answer,
+                frame,
+                hash_ms,
+            }) => {
+                self.deps.db.metric(&id, "hash", hash_ms, target, None);
+                self.serve_cached(req_id, hash, answer, frame);
+            }
+            Ok(PrepOutcome::Miss {
+                prepared,
+                timings,
+                hash_ms,
+            }) => {
+                let db = &self.deps.db;
+                db.metric(&id, "hash", hash_ms, target, None);
+                db.metric(
+                    &id,
+                    "encode",
+                    timings.encode_ms,
+                    target,
+                    Some(format!("{}B", prepared.image.len())),
+                );
+                db.metric(
+                    &id,
+                    "ocr",
+                    timings.ocr_ms,
+                    target,
+                    Some(if timings.ocr_timed_out {
+                        "timeout".into()
+                    } else if prepared.ocr.is_some() {
+                        "ok".into()
+                    } else {
+                        "none".into()
+                    }),
+                );
+                let hash = prepared.hash;
+                match kind {
+                    RequestKind::Capture => {
+                        self.pending_frame = None;
+                        self.session.start_capture(hash, Some(prepared));
+                        if let Some(a) = self.active.as_mut() {
+                            a.capture_hash = Some(hash);
+                            a.index = 0;
+                        }
+                    }
+                    // Lazy preparation for a follow-up on a cache-hit capture.
+                    _ => {
+                        self.pending_frame = None;
+                        self.session.set_prepared(prepared);
+                    }
+                }
+                self.route_and_stream();
+            }
+        }
+    }
+
+    fn serve_cached(
+        &mut self,
+        req_id: Uuid,
+        hash: u64,
+        answer: CachedAnswer,
+        frame: Arc<RawFrame>,
+    ) {
+        let started = self
+            .active
+            .as_ref()
+            .map(|a| a.started)
+            .unwrap_or_else(Instant::now);
+        let ui = &self.deps.ui;
+        ui.emit(UiEvent::AnswerStart {
+            req_id,
+            model: answer.model.clone(),
+            cached: true,
+        });
+        ui.emit(UiEvent::AnswerDelta {
+            req_id,
+            text: answer.text.clone(),
+        });
+        let total_ms = started.elapsed().as_millis() as u64;
+        ui.emit(UiEvent::AnswerDone {
+            req_id,
+            usage: Usage::default(),
+            ttft_ms: total_ms,
+            total_ms,
+            cached: true,
+        });
+        let target = self.active.as_ref().map(|a| a.target).unwrap_or("display");
+        self.deps
+            .db
+            .metric(&req_id.to_string(), "cache_hit", total_ms, target, None);
+
+        self.session.start_capture(hash, None);
+        self.session
+            .record(hash, 0, String::new(), answer.text.clone());
+        self.pending_frame = Some((hash, frame));
+        let tier = tier_for_model(&self.deps.cfg, &answer.model);
+        self.last_completed = Some(Completed {
+            req_id,
+            tier,
+            question: String::new(),
+            index: 0,
+            capture_hash: hash,
+            cacheable: true,
+            escalated: tier == Tier::Deep,
+        });
+        self.active = None;
+        self.status(StatusUi::Idle);
+    }
+
+    // ───────────────────────────── LLM ─────────────────────────────
+
+    /// Routes the active request (unless its tier is fixed) and starts streaming.
+    fn route_and_stream(&mut self) {
+        let Some(prepared) = self.session.current_prepared().cloned() else {
+            let req_id = self.active.as_ref().map(|a| a.req_id).unwrap_or_default();
+            return self.fail(req_id, "state", "No capture to answer about.".into(), false);
+        };
+        let cfg = self.deps.cfg.clone();
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        if a.tier.is_none() {
+            let (tier, reason) = route(&prepared, a.verify, &cfg);
+            a.tier = Some(tier);
+            self.deps.db.metric(
+                &a.req_id.to_string(),
+                "route",
+                0,
+                a.target,
+                Some(format!("{tier:?}/{reason:?}")),
+            );
+        }
+        self.start_stream();
+    }
+
+    fn start_stream(&mut self) {
+        let cfg = self.deps.cfg.clone();
+        let Some(llm) = self.deps.llm.clone() else {
+            let req_id = self.active.as_ref().map(|a| a.req_id).unwrap_or_default();
+            return self.fail(
+                req_id,
+                "config",
+                "Add your Anthropic API key in the panel to get answers.".into(),
+                false,
+            );
+        };
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        let tier = a.tier.unwrap_or(Tier::Fast);
+        let Some(ctx) = self.session.context(a.index, &a.question) else {
+            let req_id = a.req_id;
+            return self.fail(req_id, "state", "No capture to answer about.".into(), false);
+        };
+        a.model = tier.model(&cfg).to_string();
+        a.stage = Stage::Streaming;
+        a.answer.clear();
+        let req = LlmRequest {
+            model: a.model.clone(),
+            body: build_messages_body(&cfg, &ctx, &a.model),
+        };
+        let (req_id, cancel, tx) = (a.req_id, a.cancel.clone(), self.tx.clone());
+        let mut rx = llm.spawn_stream(req, cancel.clone());
+        tokio::spawn(async move {
+            loop {
+                let ev = tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    ev = rx.recv() => ev,
+                };
+                let Some(ev) = ev else { return };
+                let terminal = matches!(ev, TokenEvent::Done { .. } | TokenEvent::Error(_));
+                if tx.send(OrchMsg::Stream { req_id, ev }).is_err() || terminal {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn on_stream(&mut self, ev: TokenEvent) {
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        let req_id = a.req_id;
+        match ev {
+            TokenEvent::Start { model } => {
+                self.deps.ui.emit(UiEvent::AnswerStart {
+                    req_id,
+                    model,
+                    cached: false,
+                });
+            }
+            TokenEvent::Delta(text) => {
+                a.answer.push_str(&text);
+                self.deps.ui.emit(UiEvent::AnswerDelta { req_id, text });
+            }
+            TokenEvent::Done {
+                usage,
+                ttft_ms,
+                total_ms,
+            } => self.on_done(usage, ttft_ms, total_ms),
+            TokenEvent::Error(e) => {
+                let retryable = e.user_retryable();
+                let message = match &e {
+                    LlmError::Auth => {
+                        "The API key was rejected. Update it in the panel.".to_string()
+                    }
+                    LlmError::Offline => "You appear to be offline.".to_string(),
+                    other => other.to_string(),
+                };
+                self.fail(req_id, e.kind(), message, retryable);
+            }
+        }
+    }
+
+    fn on_done(&mut self, usage: Usage, ttft_ms: u64, total_ms: u64) {
+        let Some(a) = self.active.take() else { return };
+        let started_ms = a.started.elapsed().as_millis() as u64;
+        self.deps.ui.emit(UiEvent::AnswerDone {
+            req_id: a.req_id,
+            usage,
+            ttft_ms,
+            total_ms: started_ms,
+            cached: false,
+        });
+        let id = a.req_id.to_string();
+        let db = &self.deps.db;
+        db.metric(&id, "llm_ttft", ttft_ms, a.target, Some(a.model.clone()));
+        db.metric(&id, "llm_total", total_ms, a.target, Some(a.model.clone()));
+        db.metric(
+            &id,
+            "request_total",
+            started_ms,
+            a.target,
+            Some(format!(
+                "in={} out={} cache_read={}",
+                usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens
+            )),
+        );
+
+        let hash = a.capture_hash.unwrap_or_default();
+        let tier = a.tier.unwrap_or(Tier::Fast);
+        self.session
+            .record(hash, a.index, a.question.clone(), a.answer.clone());
+        if a.cacheable {
+            self.deps.cache.put(
+                hash,
+                CachedAnswer {
+                    model: a.model.clone(),
+                    text: a.answer.clone(),
                 },
             );
-            rt.state = OrchestratorState::Idle;
-            emit_status(app, StatusUi::Idle);
         }
+        let ocr = if self.deps.cfg.db.store_ocr {
+            self.session
+                .current_prepared()
+                .and_then(|p| p.ocr.as_ref())
+                .map(|o| o.0.clone())
+        } else {
+            None
+        };
+        db.send(DbMsg::Turn(TurnRow {
+            id: id.clone(),
+            hash,
+            model: a.model.clone(),
+            question: a.question.clone(),
+            read_line: read_line(&a.answer),
+            ocr_text: ocr,
+            answer: a.answer.clone(),
+        }));
+        info!(req_id = %id, model = %a.model, ttft_ms, total_ms = started_ms, "answer done");
+
+        let escalated = a.kind == RequestKind::Escalation || tier == Tier::Deep;
+        let completed = Completed {
+            req_id: a.req_id,
+            tier,
+            question: a.question,
+            index: a.index,
+            capture_hash: hash,
+            cacheable: a.cacheable,
+            escalated,
+        };
+        self.last_completed = Some(completed.clone());
+        if !escalated && should_escalate(&a.answer, &self.deps.cfg) {
+            self.escalate(completed);
+        } else {
+            self.status(StatusUi::Idle);
+        }
+    }
+
+    /// One step up the tier ladder for the same question on the same capture.
+    fn escalate(&mut self, c: Completed) {
+        let Some(next) = c.tier.escalate() else {
+            return;
+        };
+        if self.session.current_hash() != Some(c.capture_hash)
+            || self.session.current_prepared().is_none()
+        {
+            return; // the user has moved on to another capture
+        }
+        self.begin(
+            RequestKind::Escalation,
+            c.question,
+            false,
+            "escalation",
+            Stage::Preparing,
+        );
+        if let Some(a) = self.active.as_mut() {
+            a.tier = Some(next);
+            a.index = c.index;
+            a.capture_hash = Some(c.capture_hash);
+            a.cacheable = c.cacheable;
+        }
+        self.status(StatusUi::Escalating);
+        self.start_stream();
+    }
+
+    // ───────────────────────────── helpers ─────────────────────────────
+
+    /// Cancels whatever is running and starts a new request; announces its id to the UI.
+    fn begin(
+        &mut self,
+        kind: RequestKind,
+        question: String,
+        verify: bool,
+        target: &'static str,
+        stage: Stage,
+    ) -> Uuid {
+        self.cancel_active();
+        let req_id = Uuid::new_v4();
+        self.deps.ui.emit(UiEvent::RequestStart {
+            req_id,
+            kind,
+            question: question.clone(),
+        });
+        self.active = Some(Active {
+            req_id,
+            cancel: CancellationToken::new(),
+            started: Instant::now(),
+            kind,
+            stage,
+            verify,
+            target,
+            tier: None,
+            model: String::new(),
+            question,
+            index: 0,
+            capture_hash: None,
+            // Capture answers (incl. verify/deep ones) are the best known answer for that exact
+            // screen; follow-ups override this to false.
+            cacheable: kind != RequestKind::FollowUp,
+            answer: String::new(),
+        });
+        req_id
+    }
+
+    fn spawn_prepare(&mut self, frame: Arc<RawFrame>, hash: u64) {
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        a.stage = Stage::Preparing;
+        let (req_id, cancel, tx, cfg) = (
+            a.req_id,
+            a.cancel.clone(),
+            self.tx.clone(),
+            self.deps.cfg.clone(),
+        );
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                _ = cancel.cancelled() => return,
+                r = preprocess::prepare(frame, hash, &cfg.preprocess) => r,
+            };
+            let result = result.map(|(prepared, timings)| PrepOutcome::Miss {
+                prepared,
+                timings,
+                hash_ms: 0,
+            });
+            let _ = tx.send(OrchMsg::PrepDone { req_id, result });
+        });
+    }
+
+    fn cancel_active(&mut self) {
+        if let Some(a) = self.active.take() {
+            a.cancel.cancel();
+        }
+    }
+
+    fn fail(&mut self, req_id: Uuid, kind: &str, message: String, retryable: bool) {
+        if self.active.as_ref().is_some_and(|a| a.req_id == req_id) {
+            self.cancel_active();
+        }
+        self.deps.ui.emit(UiEvent::AnswerError {
+            req_id,
+            kind: kind.to_string(),
+            message,
+            retryable,
+        });
+        self.status(StatusUi::Idle);
+    }
+
+    fn check_watchdog(&mut self) {
+        let limit = Duration::from_millis(self.deps.cfg.timeouts.request_total_ms);
+        let Some(a) = self.active.as_ref() else {
+            return;
+        };
+        if a.started.elapsed() > limit {
+            let req_id = a.req_id;
+            self.fail(
+                req_id,
+                "timeout",
+                "That took too long — press the hotkey to try again.".into(),
+                true,
+            );
+        }
+    }
+
+    fn status(&self, status: StatusUi) {
+        self.deps.ui.emit(UiEvent::Status { status });
     }
 }
 
-// Fix Usage::default for cache path
-impl Default for Usage {
-    fn default() -> Self {
-        Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-        }
-    }
+fn tier_for_model(cfg: &PipelineConfig, model: &str) -> Tier {
+    [Tier::Deep, Tier::Balanced, Tier::Fast]
+        .into_iter()
+        .find(|t| t.model(cfg) == model)
+        .unwrap_or(Tier::Fast)
 }

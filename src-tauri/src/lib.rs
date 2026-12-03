@@ -1,160 +1,185 @@
-mod capture;
-mod config;
-mod ipc;
-mod llm;
-mod orchestrator;
-mod preprocess;
-mod router;
-mod secrets;
-mod store;
-mod telemetry;
-mod trigger;
+pub mod capture;
+pub mod config;
+pub mod ipc;
+pub mod llm;
+pub mod orchestrator;
+pub mod preprocess;
+pub mod router;
+pub mod secrets;
+pub mod store;
+pub mod telemetry;
+pub mod trigger;
 
-use std::sync::mpsc::sync_channel;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
-};
-use tracing::info;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tracing::{error, info, warn};
 
-use crate::capture::capturer;
-use crate::config::{load_pipeline, pipeline_path};
-use crate::ipc::AppState;
+use crate::ipc::{AppState, StartupStatus, TauriSink};
 use crate::llm::client::LlmClient;
-use crate::orchestrator::OrchestratorHandle;
+use crate::llm::LlmBackend;
+use crate::orchestrator::Deps;
 use crate::store::cache::AnswerCache;
-use crate::store::db::{self, MetricRow};
-use crate::trigger::hotkeys::{register_hotkeys, HotkeyAction};
-use crate::trigger::region::RegionController;
+
+pub const PANEL: &str = "panel";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     telemetry::init();
-    let path = pipeline_path();
-    let cfg = Arc::new(
-        load_pipeline(&path).unwrap_or_else(|e| panic!("load {}: {e}", path.display())),
-    );
-    info!(path = %path.display(), "pipeline config loaded");
-
-    let api_key = secrets::load_api_key();
-    let llm = Arc::new(api_key.and_then(|k| LlmClient::build(&cfg, k).ok()));
-    let cache = Arc::new(AnswerCache::new(cfg.cache.ttl_secs));
-    let (metrics_tx, metrics_rx) = sync_channel::<MetricRow>(256);
-    db::spawn_metrics_writer(metrics_rx);
-
-    if let Ok(conn) = db::open() {
-        let _ = db::purge_old(&conn, cfg.db.purge_days);
-    }
-
-    let cap = capturer();
-    let region = RegionController::default();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState {
-            orch: Arc::new(MutexOrch::none()),
-            cfg: cfg.clone(),
-            region: Arc::new(std::sync::Mutex::new(region)),
+            orch: OnceLock::new(),
+            db: OnceLock::new(),
+            startup: Mutex::new(StartupStatus::default()),
+            selectors: Mutex::new(HashMap::new()),
+            capturer: capture::capturer(),
+            cfg: OnceLock::new(),
         })
         .invoke_handler(tauri::generate_handler![
+            ipc::get_app_status,
             ipc::ask_followup,
             ipc::feedback,
+            ipc::cancel_request,
             ipc::region_selected,
-            ipc::dev_trigger,
+            ipc::region_cancel,
+            ipc::get_history,
+            ipc::set_api_key,
+            ipc::request_permission,
             ipc::open_permission_settings,
+            ipc::dev_trigger,
         ])
-        .setup(move |app| {
+        .setup(|app| {
             let handle = app.handle().clone();
-            let orch = orchestrator::spawn(
-                handle.clone(),
-                cfg.clone(),
-                llm,
-                cache,
-                metrics_tx,
-                cap,
-            );
-            app.state::<AppState>().set_orch(orch);
-
-            let show_i = MenuItem::with_id(app, "show", "Show panel", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
-            let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().cloned().unwrap())
-                .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "quit" => app.exit(0),
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("panel") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("panel") {
-                            let _ = w.show();
-                        }
-                    }
-                })
-                .build(app)?;
-
-            register_hotkeys(app)?;
+            start(&handle);
+            build_tray(&handle)?;
+            if let Err(e) = trigger::hotkeys::register(&handle) {
+                warn!(%e, "hotkeys");
+            }
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .unwrap_or_else(|e| error!(%e, "tauri runtime error"));
 }
 
-pub(crate) struct MutexOrch(pub std::sync::Mutex<Option<OrchestratorHandle>>);
+/// Loads config, opens the DB, builds the LLM client and spawns the orchestrator.
+/// Failures are recorded in `StartupStatus` and shown by the panel — never a panic.
+fn start(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let paths = config::candidate_paths(
+        app.path().app_config_dir().ok().as_deref(),
+        app.path().resource_dir().ok().as_deref(),
+    );
+    let (path, cfg) = match config::load_first(&paths) {
+        Ok(v) => v,
+        Err(e) => {
+            error!(%e, "config");
+            if let Ok(mut s) = state.startup.lock() {
+                s.config_error = Some(e.to_string());
+            }
+            return;
+        }
+    };
+    info!(path = %path.display(), fast = %cfg.tier.fast.model, "pipeline config loaded");
+    let cfg = Arc::new(cfg);
+    let _ = state.cfg.set(cfg.clone());
 
-impl MutexOrch {
-    fn none() -> Self {
-        Self(std::sync::Mutex::new(None))
+    let db = match app.path().app_data_dir() {
+        Ok(dir) => store::db::spawn(store::db::default_path(&dir), cfg.db.purge_days),
+        Err(e) => {
+            warn!(%e, "no app data dir; history disabled");
+            store::db::DbHandle::disabled()
+        }
+    };
+    let _ = state.db.set(db.clone());
+
+    let key = secrets::load_api_key();
+    let llm: Option<Arc<dyn LlmBackend>> =
+        key.as_ref()
+            .and_then(|(k, _)| match LlmClient::build(&cfg, k.clone()) {
+                Ok(c) => Some(Arc::new(c) as Arc<dyn LlmBackend>),
+                Err(e) => {
+                    warn!(%e, "LLM client not built");
+                    None
+                }
+            });
+    if let Ok(mut s) = state.startup.lock() {
+        s.config_path = Some(path.display().to_string());
+        s.has_api_key = llm.is_some();
+        s.key_source = key.map(|(_, src)| src.as_str().to_string());
+    }
+
+    let deps = Deps {
+        cfg,
+        ui: Arc::new(TauriSink(app.clone())),
+        capturer: state.capturer.clone(),
+        llm,
+        cache: Arc::new(AnswerCache::new(
+            state.cfg.get().map(|c| c.cache.ttl_secs).unwrap_or(1800),
+        )),
+        db,
+    };
+    tauri::async_runtime::spawn_blocking(preprocess::ocr::warm_up);
+    // The actor spawns tasks with `tokio::spawn`, so create it inside Tauri's runtime.
+    let handle = tauri::async_runtime::block_on(async move { orchestrator::spawn(deps) });
+    let _ = state.orch.set(handle);
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show panel", true, None::<&str>)?;
+    let region = MenuItem::with_id(app, "region", "Select region (⌥R)", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &region, &quit])?;
+    let mut tray = TrayIconBuilder::new()
+        .tooltip("Screen Assistant")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "quit" => app.exit(0),
+            "show" => show_panel(app),
+            "region" => trigger::hotkeys::dispatch(app, trigger::hotkeys::HotkeyAction::Region),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_panel(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray = tray.icon(icon);
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn show_panel(app: &AppHandle) {
+    ensure_panel(app);
+    if let Some(w) = app.get_webview_window(PANEL) {
+        let _ = w.show();
+        let _ = w.set_focus();
     }
 }
 
-
-pub fn send_hotkey_action(state: &AppState, action: HotkeyAction) {
-    use crate::capture::CaptureTarget;
-    use crate::orchestrator::messages::OrchMsg;
-    let orch = state.orch.0.lock().expect("orch lock");
-    let Some(handle) = orch.as_ref() else {
+/// Recreates the panel if it was closed or crashed.
+pub fn ensure_panel(app: &AppHandle) {
+    if app.get_webview_window(PANEL).is_some() {
         return;
-    };
-    match action {
-        HotkeyAction::ActiveWindow => {
-            let _ = handle.tx.send(OrchMsg::Trigger {
-                target: CaptureTarget::ActiveWindow,
-                verify: false,
-            });
-        }
-        HotkeyAction::Display => {
-            let _ = handle.tx.send(OrchMsg::Trigger {
-                target: CaptureTarget::Display(0),
-                verify: false,
-            });
-        }
-        HotkeyAction::Verify => {
-            let _ = handle.tx.send(OrchMsg::Trigger {
-                target: CaptureTarget::Display(0),
-                verify: true,
-            });
-        }
-        HotkeyAction::Region => {
-            if let Ok(mut region) = state.region.lock() {
-                region.open_selector(&state.cfg);
-            }
-        }
+    }
+    let r = WebviewWindowBuilder::new(app, PANEL, WebviewUrl::App("panel/index.html".into()))
+        .title("Screen Assistant")
+        .inner_size(440.0, 640.0)
+        .always_on_top(true)
+        .build();
+    if let Err(e) = r {
+        warn!(%e, "could not recreate panel");
     }
 }

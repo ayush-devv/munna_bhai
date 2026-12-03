@@ -1,28 +1,35 @@
+# Single source of truth for the app (src-tauri) and the evals (evals/run.py).
+# Changing anything here changes its sha256 — the eval gate then requires a re-baseline.
+
 [anthropic]
-base_url = "https://api.anthropic.com"
+base_url = "https://api.anthropic.com"   # host-locked in code; anything else fails at startup
+max_tokens = 1024
 
 [tier.fast]
-model = "claude-haiku-4-5-20251001"
+model = "claude-haiku-5-5"
 
 [tier.balanced]
-model = "claude-sonnet-4-5-20250929"
+model = "claude-sonnet-5-5"
 
 [tier.deep]
-model = "claude-opus-4-5-20251101"
+model = "claude-opus-5-5"
 
 [preprocess]
-max_edge_px = 1568
-webp_quality = 85.0
-ocr_timeout_ms = 80
+max_edge_px = 1568      # long edge after resize; Claude downsamples larger images anyway
+ocr_timeout_ms = 600    # OCR is a hint — the request continues without it on timeout
 
 [router]
-ocr_code_min_braces = 1
+ocr_code_min_braces = 2
 word_count_balanced = 400
-escalate_phrases = ["cut off", "unclear"]
+dense_min_pixels = 1500000   # "dense image" rule only applies when OCR produced text
+dense_max_words = 30
+escalate_phrases = ["unclear", "not sure", "cannot determine"]
 
 [timeouts]
 request_total_ms = 20000
-llm_retry_max = 3
+llm_retry_max = 3       # retries happen only before the first response byte
+connect_ms = 3000
+stream_idle_ms = 10000
 
 [prompt]
 system = """You are a screen assistant. For each screenshot:
@@ -38,3 +45,4 @@ ttl_secs = 1800
 
 [db]
 purge_days = 7
+store_ocr = false

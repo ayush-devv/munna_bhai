@@ -1,33 +1,133 @@
 # Screen Assistant
 
-Visible answer panel (Tauri 2) for hotkey screen capture → Claude streaming.
+A small always-on-top answer panel (Tauri 2, macOS 13+ / Windows 10 2004+). Press a hotkey and the app captures
+the screen (front window, display, or a region you drag), sends the image to Claude and streams the answer
+into the panel. You can ask follow-up questions about the same screen without capturing again.
 
-## Prerequisites
+The panel is a normal visible window. It does not hide itself from screen sharing or recording.
 
-- Rust stable, Node 20+, `npm install` in `ui/`
-- macOS 13+ or Windows 10 2004+
-- `ANTHROPIC_API_KEY` in env on first run (stored in OS keychain)
+## Hotkeys
 
-## Dev
+| Hotkey | Action |
+|--------|--------|
+| **⌥A** (Alt+A) | Capture the front window (falls back to the display under the cursor) |
+| **⌥S** (Alt+S) | Capture the whole display under the cursor |
+| **⌥V** (Alt+V) | Verify: capture again and answer with the deep model, skipping the cache |
+| **⌥R** (Alt+R) | Region: drag a rectangle on any monitor; Esc cancels |
+
+A new hotkey press cancels whatever request is in flight. 👍 / 👎 in the panel records feedback; 👎 retries
+the last answer once on a stronger model.
+
+## First run
+
+1. **API key.** Enter your Anthropic API key in the panel; it is stored in the OS keychain (macOS Keychain /
+   Windows Credential Manager). Alternatively, set `ANTHROPIC_API_KEY` in the environment before the first launch
+   and it is saved to the keychain. If the env key and the keychain key differ, the env key is used for that
+   session and a warning is logged; the keychain is never silently overwritten.
+2. **macOS Screen Recording permission.** The first capture triggers the system prompt. If it was denied, the
+   panel shows a setup screen with a button that opens *System Settings → Privacy & Security → Screen Recording*.
+   Restart the app after granting it.
+
+## Development
+
+Prerequisites: Rust stable (via `rustup`), Node 20, and the Tauri CLI.
 
 ```bash
-cd ui && npm install && npm install --prefix panel && npm install --prefix selector
-export ANTHROPIC_API_KEY=sk-...
-cd src-tauri && cargo tauri dev   # requires cargo-tauri CLI
+cargo install tauri-cli --version "^2" --locked
+npm install --prefix ui            # one Vite multi-page app: ui/panel + ui/selector
+cd src-tauri && cargo tauri dev    # starts `npm run dev --prefix ../ui` on http://localhost:5173
 ```
 
-Hotkeys: **Alt+A** active display, **Alt+S** display, **Alt+V** verify (deep tier), **Alt+R** region selector.
-
-## Config
-
-Single source: [`config/pipeline.toml`](config/pipeline.toml) (shared with `evals/run.py`).
-
-## Evals
+Checks (the same ones CI runs on macOS and Windows):
 
 ```bash
-cd evals && uv run python run.py --gate
+npm run build --prefix ui
+cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
+
+Release build: `cd src-tauri && cargo tauri build` (the UI is built to `ui/dist/` first).
+
+## Configuration
+
+All tunables (models per tier, preprocessing, router thresholds, timeouts, cache TTL, DB retention) live in
+[`config/pipeline.toml`](config/pipeline.toml), which the evals read too. The file is bundled with the app as a
+resource. At startup the first file found wins:
+
+1. `SCREEN_ASSISTANT_CONFIG` environment variable (absolute path)
+2. `pipeline.toml` in the app config dir (user override), e.g. macOS
+   `~/Library/Application Support/com.screenassistant.app/pipeline.toml`
+3. The bundled resource (`config/pipeline.toml` inside the app bundle)
+4. Debug builds only: the repo's `config/pipeline.toml`
+
+A missing or invalid config shows a setup error in the panel instead of crashing.
 
 ## Privacy
 
-Frames stay in memory for one request; SQLite stores text-only turns. API host locked to `api.anthropic.com`.
+- Screenshots are kept **in memory only** for the current request (and the follow-up after it). They are never
+  written to disk.
+- Images are sent **only to `api.anthropic.com`**. The host is locked in code (HTTPS, that host, no redirects);
+  the webviews make no network requests at all (CSP `connect-src` allows only Tauri IPC).
+- The local SQLite DB stores question and answer text (plus a one-line description of the screen) and latency
+  metrics. OCR text is stored only if `db.store_ocr = true` (default `false`).
+- Turns **and** metrics older than `db.purge_days` (default 7) are deleted at startup and every 24 h.
+- DB location: the app data dir, e.g. macOS
+  `~/Library/Application Support/com.screenassistant.app/screen-assistant.sqlite`, Windows
+  `%APPDATA%\com.screenassistant.app\screen-assistant.sqlite`.
+
+## Metrics
+
+p50 / p95 per stage (capture, encode, ocr, ttft, total, …) per capture target over the last 7 days:
+
+```bash
+sqlite3 -header -column \
+  "$HOME/Library/Application Support/com.screenassistant.app/screen-assistant.sqlite" \
+  < scripts/metrics_report.sql
+```
+
+## Evals
+
+A golden set of screenshots run through the app's own preprocessing, router and prompt, scored by deterministic
+checks and an LLM judge. The gate fails on an accuracy drop, a TTFT regression, poor tier routing, or a changed
+`pipeline.toml` without a re-baseline. See [`evals/README.md`](evals/README.md).
+
+```bash
+cd evals && uv sync && uv run python run.py --gate
+```
+
+CI runs the gate on PRs that touch `config/`, the LLM client, the router, preprocessing or `evals/`
+(`.github/workflows/evals.yml`; skipped with a notice when the `ANTHROPIC_API_KEY` secret is absent).
+
+## Architecture
+
+```text
+hotkeys (Rust) ──┐
+panel IPC ───────┼─▶ orchestrator actor (one channel, never awaits slow work)
+selector IPC ────┘        │  every request gets a req_id at trigger time
+                          ▼
+     spawn(capture) ─▶ spawn(preprocess: hash → cache? → WebP ‖ OCR) ─▶ route tier ─▶ spawn(LLM stream)
+                          │ each stage reports back tagged with req_id; results for a stale req_id are dropped
+                          ▼
+     panel ◀── request:start{req_id} / status / answer:delta / answer:done / answer:error (emit_to "panel")
+```
+
+- **Actor + `req_id`.** A new trigger cancels the in-flight request (cancellation token) and starts a new id. The
+  panel adopts an id only from `request:start` and ignores events for any other id.
+- **Cache.** Keyed by an `xxh3` hash of the exact full-resolution pixels plus the tier, so a hit is always the same
+  screen. Hits skip encoding and the LLM. Verify (⌥V) bypasses the cache; follow-ups and escalated answers are not
+  cached.
+- **Tier routing.** Fast / balanced / deep models chosen from OCR signals (code, word count, dense image); verify
+  forces deep. Without OCR text the router picks fast.
+- **Escalation.** 👎, or an answer containing an uncertainty phrase (`router.escalate_phrases`), retries once at the
+  next tier and replaces the cached answer.
+- **Hardening.** Retries only before the first response byte (429/5xx/connect), idle and total timeouts, per-window
+  IPC capabilities (the selector can only report or cancel a region), strict CSP.
+
+## Known limitations
+
+- Windows OCR is not implemented (stub returns no text), so on Windows the router always picks fast unless you
+  press ⌥V.
+- The Windows build is checked in CI but not verified by hand on a real machine.
+- Mixed-DPI multi-monitor setups: the region is mapped to a monitor by looking up the monitor that contains the
+  selection's centre; a selection spanning two monitors is cropped to that one.
+- Full-display cache hits are rare (the menu-bar clock changes the pixels); the cache mainly helps region and
+  window captures.

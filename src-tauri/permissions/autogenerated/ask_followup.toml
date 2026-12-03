@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ask-followup"
+description = "Enables the ask_followup command without any pre-configured scope."
+commands.allow = ["ask_followup"]
+
+[[permission]]
+identifier = "deny-ask-followup"
+description = "Denies the ask_followup command without any pre-configured scope."
+commands.deny = ["ask_followup"]
