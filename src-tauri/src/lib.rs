@@ -11,6 +11,7 @@ pub mod telemetry;
 pub mod trigger;
 mod window_exclude;
 mod lab_stealth;
+mod ldb_guard;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -57,6 +58,7 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            lab_stealth::mark_startup_lab_mode();
             start(&handle);
             build_tray(&handle)?;
             if let Some(panel) = app.get_webview_window(PANEL) {
@@ -102,16 +104,34 @@ fn start(app: &AppHandle) {
     };
     let _ = state.db.set(db.clone());
 
-    let key = secrets::load_api_key();
-    let llm: Option<Arc<dyn LlmBackend>> =
-        key.as_ref()
-            .and_then(|(k, _)| match LlmClient::build(&cfg, k.clone()) {
-                Ok(c) => Some(Arc::new(c) as Arc<dyn LlmBackend>),
-                Err(e) => {
-                    warn!(%e, "LLM client not built");
-                    None
-                }
-            });
+    let llm: Option<Arc<dyn LlmBackend>> = {
+        #[cfg(feature = "proctor-lab")]
+        {
+            use crate::llm::mock::{MockLlm, Step};
+            use crate::llm::TokenEvent;
+            std::env::set_var("SCREEN_ASSISTANT_MOCK_LLM", "1");
+            let script = vec![Step::Ev(TokenEvent::Start {
+                model: "mock-lab".into(),
+            }), Step::Ev(TokenEvent::Delta("lab answer".into())), Step::Ev(TokenEvent::Done {
+                usage: Default::default(),
+                ttft_ms: 1,
+                total_ms: 2,
+            })];
+            Some(Arc::new(MockLlm::new(vec![script])) as Arc<dyn LlmBackend>)
+        }
+        #[cfg(not(feature = "proctor-lab"))]
+        {
+            let key = secrets::load_api_key();
+            key.as_ref()
+                .and_then(|(k, _)| match LlmClient::build(&cfg, k.clone()) {
+                    Ok(c) => Some(Arc::new(c) as Arc<dyn LlmBackend>),
+                    Err(e) => {
+                        warn!(%e, "LLM client not built");
+                        None
+                    }
+                })
+        }
+    };
     if let Ok(mut s) = state.startup.lock() {
         s.config_path = Some(path.display().to_string());
         s.has_api_key = llm.is_some();

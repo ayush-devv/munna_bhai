@@ -44,6 +44,10 @@ fn debounced(action: HotkeyAction, now: Instant) -> bool {
 }
 
 pub fn register(app: &AppHandle) -> Result<(), String> {
+    #[cfg(feature = "proctor-lab")]
+    if crate::ldb_guard::lockdown_active() {
+        return Ok(());
+    }
     let mut failed = Vec::new();
     for (code, action) in BINDINGS {
         let shortcut = Shortcut::new(Some(Modifiers::ALT), code);

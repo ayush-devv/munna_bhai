@@ -31,3 +31,7 @@ uv run python run_lab.py --gate   # CI / exit 1 on required fail
 ## Ethics
 
 Authorized machines only. Do not point probes at live proctor sessions without written scope.
+
+## Channels C1–C7
+
+See `probes/__init__.py`. C5/C6 are not real-world immunity.
