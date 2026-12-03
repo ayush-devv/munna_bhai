@@ -259,6 +259,11 @@ pub async fn get_history(
 #[tauri::command]
 pub fn set_api_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
     let key = key.trim().to_string();
+    if key.starts_with("sk-ant-oat") {
+        return Err("That's a Claude Code login token, not an API key. Leave the key empty: \
+                    the app uses your local Claude Code login automatically (needs `claude` installed and logged in)."
+            .into());
+    }
     if !(key.starts_with("sk-ant-")
         && key.len() > 20
         && key.is_ascii()

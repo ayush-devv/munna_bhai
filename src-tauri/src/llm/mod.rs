@@ -1,3 +1,4 @@
+pub mod claude_cli;
 pub mod client;
 pub mod prompt;
 pub mod sse;
