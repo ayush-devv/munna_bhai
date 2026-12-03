@@ -1,11 +1,11 @@
 //! One selector overlay per monitor. Each window's label maps to the display it covers, so the
 //! display is never taken from the webview payload.
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tracing::warn;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::ipc::AppState;
 use crate::trigger::hotkeys::display_ref;
+use crate::window_exclude::exclude_from_screen_share;
 
 pub const LABEL_PREFIX: &str = "selector-";
 
@@ -33,7 +33,7 @@ pub fn open_all(app: &AppHandle) -> tauri::Result<()> {
                 .shadow(false)
                 .focused(true)
                 .build()?;
-        exclude_from_capture(&window);
+        exclude_from_screen_share(&window);
         map.insert(label, display_ref(m));
     }
     Ok(())
@@ -48,23 +48,4 @@ pub fn close_all(app: &AppHandle) {
     if let Ok(mut m) = app.state::<AppState>().selectors.lock() {
         m.clear();
     }
-}
-
-/// Keep the overlay out of screen shares and screenshots (macOS `NSWindowSharingNone`).
-fn exclude_from_capture(window: &WebviewWindow) {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_app_kit::{NSWindow, NSWindowSharingType};
-        match window.ns_window() {
-            Ok(ptr) if !ptr.is_null() => {
-                // SAFETY: Tauri returns a valid NSWindow pointer for a live window; we only call a
-                // setter on the main thread-safe property and don't retain it.
-                let ns: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
-                ns.setSharingType(NSWindowSharingType::None);
-            }
-            other => warn!(?other, "no NSWindow for selector"),
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = window;
 }

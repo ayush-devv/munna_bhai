@@ -4,7 +4,9 @@ A small always-on-top answer panel (Tauri 2, macOS 13+ / Windows 10 2004+). Pres
 the screen (front window, display, or a region you drag), sends the image to Claude and streams the answer
 into the panel. You can ask follow-up questions about the same screen without capturing again.
 
-The panel is a normal visible window. It does not hide itself from screen sharing or recording.
+The panel and region selector are excluded from most screen shares and meeting captures
+(macOS `NSWindowSharingType::None`, Windows `WDA_EXCLUDEFROMCAPTURE`). You still see the windows
+locally; viewers in Zoom/Meet/Teams generally do not.
 
 ## Hotkeys
 
