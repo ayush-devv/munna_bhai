@@ -5,7 +5,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::ipc::AppState;
 use crate::trigger::hotkeys::display_ref;
-use crate::window_exclude::exclude_from_screen_share;
+use crate::lab_stealth::harden_window;
 
 pub const LABEL_PREFIX: &str = "selector-";
 
@@ -33,7 +33,7 @@ pub fn open_all(app: &AppHandle) -> tauri::Result<()> {
                 .shadow(false)
                 .focused(true)
                 .build()?;
-        exclude_from_screen_share(&window);
+        harden_window(&window);
         map.insert(label, display_ref(m));
     }
     Ok(())

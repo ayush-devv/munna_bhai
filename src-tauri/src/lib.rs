@@ -10,6 +10,7 @@ pub mod store;
 pub mod telemetry;
 pub mod trigger;
 mod window_exclude;
+mod lab_stealth;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -59,7 +60,7 @@ pub fn run() {
             start(&handle);
             build_tray(&handle)?;
             if let Some(panel) = app.get_webview_window(PANEL) {
-                window_exclude::exclude_from_screen_share(&panel);
+                lab_stealth::harden_window(&panel);
             }
             if let Err(e) = trigger::hotkeys::register(&handle) {
                 warn!(%e, "hotkeys");
@@ -184,7 +185,7 @@ pub fn ensure_panel(app: &AppHandle) {
         .always_on_top(true)
         .build();
     match r {
-        Ok(w) => window_exclude::exclude_from_screen_share(&w),
+        Ok(w) => lab_stealth::harden_window(&w),
         Err(e) => warn!(%e, "could not recreate panel"),
     }
 }

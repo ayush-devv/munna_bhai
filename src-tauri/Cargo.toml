@@ -72,3 +72,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[features]
+proctor-lab = []

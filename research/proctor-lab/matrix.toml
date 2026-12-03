@@ -1,0 +1,26 @@
+[lab]
+name = "munna_bhai_synthetic_proctor"
+version = 1
+
+# Probes with required = true must pass for --gate (C5 required = false while app idle)
+[[probe]]
+id = "C4_window_title"
+required = true
+
+[[probe]]
+id = "C3_process_enum"
+required = false
+note = "Pass when release binary renamed; dev crate name screen-assistant often fails"
+
+[[probe]]
+id = "C2_display_screenshot"
+required = true
+
+[[probe]]
+id = "C1_capture_api_applied"
+required = true
+
+[[probe]]
+id = "C5_anthropic_egress"
+required = false
+note = "Fails whenever LLM request is in flight; not part of idle gate"

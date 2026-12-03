@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "required_pass": ["C1_capture_api_applied", "C2_display_screenshot", "C4_window_title"],
+  "optional_pass": ["C3_process_enum", "C5_anthropic_egress"]
+}

@@ -8,6 +8,8 @@ The panel and region selector are excluded from most screen shares and meeting c
 (macOS `NSWindowSharingType::None`, Windows `WDA_EXCLUDEFROMCAPTURE`). You still see the windows
 locally; viewers in Zoom/Meet/Teams generally do not.
 
+**Lab (synthetic proctor probes):** see [`research/proctor-lab/README.md`](research/proctor-lab/README.md). Run `cargo tauri dev --features proctor-lab` then `uv run python research/proctor-lab/run_lab.py --gate`.
+
 ## Hotkeys
 
 | Hotkey | Action |
