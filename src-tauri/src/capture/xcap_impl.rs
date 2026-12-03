@@ -158,8 +158,10 @@ fn permission() -> PermissionState {
     }
     // SAFETY: no arguments, no preconditions; available since macOS 10.15.
     if unsafe { CGPreflightScreenCaptureAccess() } {
+        std::env::set_var("SCREEN_ASSISTANT_C5_FOOTPRINT", "screen_recording_granted");
         PermissionState::Granted
     } else {
+        std::env::set_var("SCREEN_ASSISTANT_C5_FOOTPRINT", "screen_recording_denied");
         PermissionState::Denied
     }
 }

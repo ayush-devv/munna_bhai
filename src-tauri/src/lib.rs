@@ -9,6 +9,9 @@ pub mod secrets;
 pub mod store;
 pub mod telemetry;
 pub mod trigger;
+mod window_exclude;
+mod lab_stealth;
+mod ldb_guard;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -55,8 +58,12 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            lab_stealth::mark_startup_lab_mode();
             start(&handle);
             build_tray(&handle)?;
+            if let Some(panel) = app.get_webview_window(PANEL) {
+                lab_stealth::harden_window(&panel);
+            }
             if let Err(e) = trigger::hotkeys::register(&handle) {
                 warn!(%e, "hotkeys");
             }
@@ -97,7 +104,7 @@ fn start(app: &AppHandle) {
     };
     let _ = state.db.set(db.clone());
 
-    let (llm, source) = build_backend(&cfg);
+    let (llm, source) = select_llm_backend(&cfg);
     if let Ok(mut s) = state.startup.lock() {
         s.config_path = Some(path.display().to_string());
         s.has_api_key = llm.is_some();
@@ -118,6 +125,37 @@ fn start(app: &AppHandle) {
     // The actor spawns tasks with `tokio::spawn`, so create it inside Tauri's runtime.
     let handle = tauri::async_runtime::block_on(async move { orchestrator::spawn(deps) });
     let _ = state.orch.set(handle);
+}
+
+
+
+fn select_llm_backend(cfg: &config::PipelineConfig) -> (Option<Arc<dyn LlmBackend>>, Option<String>) {
+    #[cfg(feature = "proctor-lab")]
+    {
+        let real_local = std::env::var("SCREEN_ASSISTANT_REAL_LOCAL_LAB")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !real_local {
+            use crate::llm::mock::{MockLlm, Step};
+            use crate::llm::TokenEvent;
+            std::env::set_var("SCREEN_ASSISTANT_MOCK_LLM", "1");
+            let script = vec![
+                Step::Ev(TokenEvent::Start {
+                    model: "mock-lab".into(),
+                }),
+                Step::Ev(TokenEvent::Delta("lab answer".into())),
+                Step::Ev(TokenEvent::Done {
+                    usage: Default::default(),
+                    ttft_ms: 1,
+                    total_ms: 2,
+                }),
+            ];
+            let mock = Arc::new(MockLlm::new(vec![script])) as Arc<dyn LlmBackend>;
+            return (Some(mock), Some("mock_lab".into()));
+        }
+        std::env::set_var("SCREEN_ASSISTANT_REAL_LOCAL_LAB_ACTIVE", "1");
+    }
+    build_backend(cfg)
 }
 
 /// Picks the LLM backend per `[backend] kind`. Returns the backend and a label for the panel.
@@ -201,7 +239,8 @@ pub fn ensure_panel(app: &AppHandle) {
         .inner_size(440.0, 640.0)
         .always_on_top(true)
         .build();
-    if let Err(e) = r {
-        warn!(%e, "could not recreate panel");
+    match r {
+        Ok(w) => lab_stealth::harden_window(&w),
+        Err(e) => warn!(%e, "could not recreate panel"),
     }
 }

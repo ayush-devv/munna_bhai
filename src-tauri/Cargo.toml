@@ -62,6 +62,9 @@ objc2-vision = { version = "0.3", features = [
 ] }
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "test-util"] }
 
@@ -69,3 +72,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[features]
+proctor-lab = []
