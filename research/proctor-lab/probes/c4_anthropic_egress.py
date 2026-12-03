@@ -14,7 +14,7 @@ def run() -> dict:
             "pass": True,
             "detail": "mock LLM — no Anthropic TLS in proctor-lab build",
         }
-      n = net()
-      n["id"] = "C4_anthropic_egress"
+    n = net()
+    n["id"] = "C4_anthropic_egress"
     n["pass"] = n.get("pass", False)
     return n
