@@ -2,7 +2,8 @@ use super::OcrError;
 use crate::capture::RawFrame;
 use crate::preprocess::OcrText;
 
-/// ponytail: Windows.Media.Ocr deferred; return empty until COM wiring added.
-pub async fn recognize(_frame: &RawFrame) -> Result<OcrText, OcrError> {
-    Err(OcrError::Failed("ocr stub".into()))
+/// Windows.Media.Ocr is not wired yet (needs WinRT async bridging + a Windows CI runner to
+/// verify). The router treats "no OCR" as a neutral signal, so this is safe to ship.
+pub fn recognize(_frame: &RawFrame) -> Result<OcrText, OcrError> {
+    Err(OcrError::Unavailable("Windows OCR not implemented".into()))
 }

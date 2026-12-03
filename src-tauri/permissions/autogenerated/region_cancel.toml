@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-region-cancel"
+description = "Enables the region_cancel command without any pre-configured scope."
+commands.allow = ["region_cancel"]
+
+[[permission]]
+identifier = "deny-region-cancel"
+description = "Denies the region_cancel command without any pre-configured scope."
+commands.deny = ["region_cancel"]

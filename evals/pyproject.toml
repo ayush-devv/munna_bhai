@@ -1,13 +1,19 @@
 [project]
 name = "screen-assistant-evals"
 version = "0.1.0"
+description = "Golden-set eval gate for screen-assistant (routing + prompts come from the Rust sa-eval binary)"
 requires-python = ">=3.11"
 dependencies = [
-  "anthropic>=0.40.0",
+  "anthropic>=2.0",
   "pillow>=10.0.0",
-  "tomli>=2.0.0; python_version < '3.11'",
-  "tomli-w>=1.0.0",
 ]
 
-[project.scripts]
-sa-eval = "run:main"
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

@@ -1,5 +1,1 @@
-{
-  "accuracy": 0.95,
-  "p95_ttft_ms": 1400,
-  "note": "Update after first baseline run on golden set"
-}
+{"note": "No baseline yet — run `uv run python run.py --update-baseline` with ANTHROPIC_API_KEY set"}

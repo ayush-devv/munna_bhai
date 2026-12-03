@@ -1,7 +1,9 @@
-use crate::config::{PipelineConfig, RouterConfig};
-use crate::preprocess::{OcrText, Prepared};
+use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::config::{PipelineConfig, RouterConfig};
+use crate::preprocess::Prepared;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum Tier {
     Fast,
     Balanced,
@@ -17,129 +19,171 @@ impl Tier {
         }
     }
 
-    pub fn escalate(self) -> Self {
+    /// Next tier up, or `None` when already at the top.
+    pub fn escalate(self) -> Option<Self> {
         match self {
-            Tier::Fast => Tier::Balanced,
-            Tier::Balanced => Tier::Deep,
-            Tier::Deep => Tier::Deep,
+            Tier::Fast => Some(Tier::Balanced),
+            Tier::Balanced => Some(Tier::Deep),
+            Tier::Deep => None,
         }
     }
 }
 
-pub fn route(p: &Prepared, verify: bool, cfg: &PipelineConfig) -> Tier {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteReason {
+    Verify,
+    Code,
+    Words,
+    Dense,
+    Default,
+}
+
+pub fn route(p: &Prepared, verify: bool, cfg: &PipelineConfig) -> (Tier, RouteReason) {
     if verify {
-        return Tier::Deep;
+        return (Tier::Deep, RouteReason::Verify);
     }
-    if looks_like_code(p.ocr.as_ref(), &cfg.router) {
-        return Tier::Balanced;
-    }
-    if word_count(p.ocr.as_ref()) >= cfg.router.word_count_balanced {
-        return Tier::Balanced;
-    }
-    if is_dense_image(p) {
-        return Tier::Balanced;
-    }
-    Tier::Fast
-}
-
-fn looks_like_code(ocr: Option<&OcrText>, router: &RouterConfig) -> bool {
-    let Some(OcrText(text)) = ocr else {
-        return false;
+    let Some(text) = p
+        .ocr
+        .as_ref()
+        .map(|o| o.0.as_str())
+        .filter(|t| !t.trim().is_empty())
+    else {
+        // No OCR signal: don't guess from pixel count alone.
+        return (Tier::Fast, RouteReason::Default);
     };
-    let braces = text.matches('{').count() + text.matches('}').count();
-    braces >= router.ocr_code_min_braces as usize
-        || text.contains("fn ")
-        || text.contains("function ")
-        || text.contains("class ")
+    let r = &cfg.router;
+    let words = text.split_whitespace().count() as u32;
+    if looks_like_code(text, r) {
+        return (Tier::Balanced, RouteReason::Code);
+    }
+    if words >= r.word_count_balanced {
+        return (Tier::Balanced, RouteReason::Words);
+    }
+    let pixels = p.dims.0 as u64 * p.dims.1 as u64;
+    if words < r.dense_max_words && pixels >= r.dense_min_pixels {
+        return (Tier::Balanced, RouteReason::Dense);
+    }
+    (Tier::Fast, RouteReason::Default)
 }
 
-fn word_count(ocr: Option<&OcrText>) -> u32 {
-    ocr.map(|OcrText(t)| t.split_whitespace().count() as u32)
-        .unwrap_or(0)
-}
+const CODE_KEYWORDS: &[&str] = &[
+    "fn ",
+    "def ",
+    "function ",
+    "class ",
+    "return ",
+    "import ",
+    "#include",
+    "public ",
+    "const ",
+    "let ",
+    "=>",
+    "SELECT ",
+];
 
-fn is_dense_image(p: &Prepared) -> bool {
-    let (w, h) = p.dims;
-    let pixels = w.saturating_mul(h);
-    let few_words = word_count(p.ocr.as_ref()) < 30;
-    few_words && pixels > 1_500_000
+fn looks_like_code(text: &str, r: &RouterConfig) -> bool {
+    let braces = text.matches(['{', '}']).count() as u32;
+    braces >= r.ocr_code_min_braces && CODE_KEYWORDS.iter().any(|k| text.contains(k))
 }
 
 pub fn should_escalate(answer: &str, cfg: &PipelineConfig) -> bool {
+    let lower = answer.to_lowercase();
     cfg.router
         .escalate_phrases
         .iter()
-        .any(|p| answer.to_lowercase().contains(&p.to_lowercase()))
+        .any(|p| !p.is_empty() && lower.contains(&p.to_lowercase()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::test_config;
+    use crate::preprocess::OcrText;
     use bytes::Bytes;
-    use crate::config::{
-        AnthropicConfig, CacheConfig, DbConfig, PipelineConfig, PreprocessConfig, PromptConfig,
-        RouterConfig, TierConfig, TierModel, TimeoutConfig,
-    };
 
-    fn test_cfg() -> PipelineConfig {
-        PipelineConfig {
-            anthropic: AnthropicConfig {
-                base_url: "https://api.anthropic.com".into(),
-            },
-            tier: TierConfig {
-                fast: TierModel {
-                    model: "haiku".into(),
-                },
-                balanced: TierModel {
-                    model: "sonnet".into(),
-                },
-                deep: TierModel {
-                    model: "opus".into(),
-                },
-            },
-            preprocess: PreprocessConfig {
-                max_edge_px: 1568,
-                webp_quality: 85.0,
-                ocr_timeout_ms: 80,
-            },
-            router: RouterConfig {
-                ocr_code_min_braces: 1,
-                word_count_balanced: 400,
-                escalate_phrases: vec!["unclear".into()],
-            },
-            timeouts: TimeoutConfig {
-                request_total_ms: 20000,
-                llm_retry_max: 3,
-            },
-            prompt: PromptConfig {
-                system: "sys".into(),
-            },
-            cache: CacheConfig { ttl_secs: 1800 },
-            db: DbConfig { purge_days: 7 },
+    fn prep(ocr: Option<&str>, dims: (u32, u32)) -> Prepared {
+        Prepared {
+            image: Bytes::new(),
+            media_type: "image/webp",
+            ocr: ocr.map(|s| OcrText(s.into())),
+            hash: 0,
+            dims,
         }
     }
 
     #[test]
     fn verify_forces_deep() {
-        let cfg = test_cfg();
-        let p = Prepared {
-            webp: Bytes::new(),
-            ocr: None,
-            hash: 0,
-            dims: (100, 100),
-        };
-        assert_eq!(route(&p, true, &cfg), Tier::Deep);
+        assert_eq!(
+            route(&prep(None, (10, 10)), true, &test_config()).0,
+            Tier::Deep
+        );
     }
 
     #[test]
-    fn code_heuristic() {
-        let cfg = test_cfg();
-        let p = Prepared {
-            webp: Bytes::new(),
-            ocr: Some(OcrText("fn main() {}".into())),
-            hash: 1,
-            dims: (100, 100),
-        };
-        assert_eq!(route(&p, false, &cfg), Tier::Balanced);
+    fn no_ocr_on_4k_is_fast() {
+        assert_eq!(
+            route(&prep(None, (3840, 2160)), false, &test_config()),
+            (Tier::Fast, RouteReason::Default)
+        );
+    }
+
+    #[test]
+    fn code_needs_braces_and_keyword() {
+        let cfg = test_config();
+        assert_eq!(
+            route(
+                &prep(Some("fn main() { println!() }"), (800, 600)),
+                false,
+                &cfg
+            )
+            .0,
+            Tier::Balanced
+        );
+        assert_eq!(
+            route(
+                &prep(Some("Use {braces} in prose"), (800, 600)),
+                false,
+                &cfg
+            )
+            .0,
+            Tier::Fast
+        );
+        assert_eq!(
+            route(
+                &prep(Some("a single { here, return home"), (800, 600)),
+                false,
+                &cfg
+            )
+            .0,
+            Tier::Fast
+        );
+    }
+
+    #[test]
+    fn many_words_is_balanced() {
+        let text = "word ".repeat(450);
+        assert_eq!(
+            route(&prep(Some(&text), (800, 600)), false, &test_config()),
+            (Tier::Balanced, RouteReason::Words)
+        );
+    }
+
+    #[test]
+    fn dense_only_with_ocr() {
+        let cfg = test_config();
+        assert_eq!(
+            route(&prep(Some("chart"), (2000, 1000)), false, &cfg).1,
+            RouteReason::Dense
+        );
+    }
+
+    #[test]
+    fn escalation_ladder_and_phrases() {
+        assert_eq!(Tier::Fast.escalate(), Some(Tier::Balanced));
+        assert_eq!(Tier::Deep.escalate(), None);
+        let cfg = test_config();
+        assert!(should_escalate("The value is UNCLEAR from the image", &cfg));
+        assert!(!should_escalate("The text is cut off at the bottom", &cfg));
     }
 }

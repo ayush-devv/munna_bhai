@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "selector",
+  "description": "Region selector overlays (one per monitor): may only report or cancel a region.",
+  "windows": ["selector-*"],
+  "permissions": [
+    "allow-region-selected",
+    "allow-region-cancel"
+  ]
+}

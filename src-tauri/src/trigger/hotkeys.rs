@@ -1,15 +1,18 @@
+use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Monitor};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tracing::warn;
 
-use crate::send_hotkey_action;
-use crate::AppState;
+use crate::capture::{CaptureTarget, DisplayRef};
+use crate::ipc::AppState;
+use crate::orchestrator::messages::OrchMsg;
 
-static LAST_FIRE: Mutex<Option<Instant>> = Mutex::new(None);
+const DEBOUNCE: Duration = Duration::from_millis(300);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyAction {
     ActiveWindow,
     Display,
@@ -17,47 +20,121 @@ pub enum HotkeyAction {
     Region,
 }
 
-fn debounced() -> bool {
-    let now = Instant::now();
-    let mut guard = LAST_FIRE.lock().expect("debounce lock");
-    if let Some(last) = *guard {
-        if now.duration_since(last) < std::time::Duration::from_millis(300) {
-            return false;
-        }
+const BINDINGS: [(Code, HotkeyAction); 4] = [
+    (Code::KeyA, HotkeyAction::ActiveWindow),
+    (Code::KeyS, HotkeyAction::Display),
+    (Code::KeyV, HotkeyAction::Verify),
+    (Code::KeyR, HotkeyAction::Region),
+];
+
+static LAST_FIRE: Mutex<Option<HashMap<HotkeyAction, Instant>>> = Mutex::new(None);
+
+/// Per-action debounce: ⌥A then ⌥S quickly both fire; a bouncing ⌥A doesn't fire twice.
+fn debounced(action: HotkeyAction, now: Instant) -> bool {
+    let mut guard = LAST_FIRE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    if map
+        .get(&action)
+        .is_some_and(|t| now.duration_since(*t) < DEBOUNCE)
+    {
+        return false;
     }
-    *guard = Some(now);
+    map.insert(action, now);
     true
 }
 
-pub fn register_hotkeys(app: &AppHandle) -> tauri::Result<()> {
-    let a = Shortcut::new(Some(Modifiers::ALT), Code::KeyA);
-    let s = Shortcut::new(Some(Modifiers::ALT), Code::KeyS);
-    let v = Shortcut::new(Some(Modifiers::ALT), Code::KeyV);
-    let r = Shortcut::new(Some(Modifiers::ALT), Code::KeyR);
+pub fn register(app: &AppHandle) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for (code, action) in BINDINGS {
+        let shortcut = Shortcut::new(Some(Modifiers::ALT), code);
+        let r = app
+            .global_shortcut()
+            .on_shortcut(shortcut, move |app, _s, event| {
+                if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
+                    dispatch(app, action);
+                }
+            });
+        if let Err(e) = r {
+            warn!(?action, %e, "hotkey registration failed (taken by another app?)");
+            failed.push(format!("{action:?}"));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Some hotkeys are in use by another app: {}",
+            failed.join(", ")
+        ))
+    }
+}
 
-    let app_a = app.clone();
-    app.global_shortcut().on_shortcut(a, move |_app, _shortcut, event| {
-        if event.state != ShortcutState::Pressed || !debounced() { return; }
-        send_hotkey_action(&app_a.state::<AppState>(), HotkeyAction::ActiveWindow);
-    })?;
+pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
+    let state = app.state::<AppState>();
+    let display = cursor_display(app);
+    let msg = match action {
+        HotkeyAction::ActiveWindow => OrchMsg::Trigger {
+            target: CaptureTarget::ActiveWindow { fallback: display },
+            verify: false,
+        },
+        HotkeyAction::Display => OrchMsg::Trigger {
+            target: CaptureTarget::Display(display),
+            verify: false,
+        },
+        HotkeyAction::Verify => OrchMsg::Trigger {
+            target: CaptureTarget::Display(display),
+            verify: true,
+        },
+        HotkeyAction::Region => {
+            let _ = state.send(OrchMsg::Cancel);
+            if let Err(e) = crate::trigger::region::open_all(app) {
+                warn!(%e, "could not open region selector");
+            }
+            return;
+        }
+    };
+    if let Err(e) = state.send(msg) {
+        warn!(%e, "hotkey ignored");
+    }
+    crate::ensure_panel(app);
+}
 
-    let app_s = app.clone();
-    app.global_shortcut().on_shortcut(s, move |_app, _shortcut, event| {
-        if event.state != ShortcutState::Pressed || !debounced() { return; }
-        send_hotkey_action(&app_s.state::<AppState>(), HotkeyAction::Display);
-    })?;
+/// The monitor under the mouse cursor.
+pub fn cursor_display(app: &AppHandle) -> Option<DisplayRef> {
+    let pos = app.cursor_position().ok()?;
+    let monitor = app.monitor_from_point(pos.x, pos.y).ok().flatten()?;
+    Some(display_ref(&monitor))
+}
 
-    let app_v = app.clone();
-    app.global_shortcut().on_shortcut(v, move |_app, _shortcut, event| {
-        if event.state != ShortcutState::Pressed || !debounced() { return; }
-        send_hotkey_action(&app_v.state::<AppState>(), HotkeyAction::Verify);
-    })?;
+pub fn display_ref(m: &Monitor) -> DisplayRef {
+    let (pos, size, scale) = (m.position(), m.size(), m.scale_factor().max(0.1));
+    let cx = pos.x as f64 + size.width as f64 / 2.0;
+    let cy = pos.y as f64 + size.height as f64 / 2.0;
+    DisplayRef {
+        logical_center: (cx / scale, cy / scale),
+        physical_center: (cx.round() as i32, cy.round() as i32),
+    }
+}
 
-    let app_r = app.clone();
-    app.global_shortcut().on_shortcut(r, move |_app, _shortcut, event| {
-        if event.state != ShortcutState::Pressed || !debounced() { return; }
-        let _ = crate::trigger::region::RegionController::open_window(&app_r);
-    })?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    Ok(())
+    #[test]
+    fn debounce_is_per_action() {
+        let t0 = Instant::now();
+        assert!(debounced(HotkeyAction::Verify, t0));
+        assert!(!debounced(
+            HotkeyAction::Verify,
+            t0 + Duration::from_millis(100)
+        ));
+        assert!(debounced(
+            HotkeyAction::Region,
+            t0 + Duration::from_millis(100)
+        ));
+        assert!(debounced(
+            HotkeyAction::Verify,
+            t0 + Duration::from_millis(400)
+        ));
+    }
 }
