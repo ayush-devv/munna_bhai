@@ -1,0 +1,12 @@
+{
+  "name": "screen-assistant-ui",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently \"npm run dev --prefix panel\" \"npm run dev --prefix selector\"",
+    "build": "npm run build --prefix panel && npm run build --prefix selector",
+    "lint": "npm run lint --prefix panel && npm run lint --prefix selector"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

@@ -1,0 +1,67 @@
+:root {
+  font-family: system-ui, -apple-system, sans-serif;
+  color: #e8e8e8;
+  background: #1a1a1e;
+}
+
+body {
+  margin: 0;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  padding: 12px;
+  gap: 12px;
+}
+
+.status {
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.answer {
+  flex: 1;
+  white-space: pre-wrap;
+  overflow: auto;
+  line-height: 1.45;
+  font-size: 14px;
+}
+
+.followup {
+  display: flex;
+  gap: 8px;
+}
+
+.followup input {
+  flex: 1;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #444;
+  background: #111;
+  color: inherit;
+}
+
+.followup button,
+.actions button {
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: none;
+  background: #3b6cff;
+  color: white;
+  cursor: pointer;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.setup {
+  padding: 12px;
+  border: 1px solid #553;
+  border-radius: 8px;
+  background: #2a2418;
+}

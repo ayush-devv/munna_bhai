@@ -1,0 +1,5 @@
+{
+  "accuracy": 0.95,
+  "p95_ttft_ms": 1400,
+  "note": "Update after first baseline run on golden set"
+}

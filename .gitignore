@@ -1,0 +1,27 @@
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Node
+node_modules/
+ui/dist/
+ui/*/dist/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Secrets / local
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Eval outputs
+evals/out/
+evals/.cache/
+
+# OS
+.DS_Store

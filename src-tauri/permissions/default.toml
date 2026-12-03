@@ -1,0 +1,24 @@
+[[permission]]
+identifier = "allow-ask-followup"
+description = "Send follow-up text to orchestrator"
+commands.allow = ["ask_followup"]
+
+[[permission]]
+identifier = "allow-feedback"
+description = "Submit thumbs feedback"
+commands.allow = ["feedback"]
+
+[[permission]]
+identifier = "allow-region-selected"
+description = "Confirm region selection"
+commands.allow = ["region_selected"]
+
+[[permission]]
+identifier = "allow-dev-trigger"
+description = "Dev / test capture trigger"
+commands.allow = ["dev_trigger"]
+
+[[permission]]
+identifier = "allow-open-permission-settings"
+description = "Open OS permission settings"
+commands.allow = ["open_permission_settings"]
