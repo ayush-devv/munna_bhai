@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewWindowBuilder};
 use tracing::{error, info, warn};
 
 use crate::ipc::{AppState, StartupStatus, TauriSink};

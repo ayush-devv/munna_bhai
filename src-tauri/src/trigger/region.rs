@@ -1,7 +1,7 @@
 //! One selector overlay per monitor. Each window's label maps to the display it covers, so the
 //! display is never taken from the webview payload.
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewWindowBuilder};
 
 use crate::ipc::AppState;
 use crate::trigger::hotkeys::display_ref;

@@ -109,7 +109,7 @@ pub trait LlmBackend: Send + Sync {
     ) -> mpsc::Receiver<TokenEvent>;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "proctor-lab"))]
 pub mod mock {
     use super::*;
     use std::sync::Mutex;
