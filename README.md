@@ -45,7 +45,24 @@ Prerequisites: Rust stable (via `rustup`), Node 20, and the Tauri CLI.
 ```bash
 cargo install tauri-cli --version "^2" --locked
 npm install --prefix ui            # one Vite multi-page app: ui/panel + ui/selector
-cd src-tauri && cargo tauri dev    # starts `npm run dev --prefix ../ui` on http://localhost:5173
+
+# First start (once): full Rust compile — often 10–30 min on a cold machine.
+cd src-tauri && CARGO_TARGET_DIR="$PWD/target" cargo tauri dev
+
+# Later starts (few seconds if `src-tauri/target/` is warm):
+./scripts/dev-fast.sh
+```
+
+`dev-fast.sh` keeps `CARGO_TARGET_DIR` under `src-tauri/target`, reuses Vite on :5173 when it is
+already running, and skips spawning a second UI dev server. Leave `npm run dev --prefix ui` running
+in another terminal if you restart the Rust app often.
+
+Optional faster linker (one-time): `brew install mold` and add to `~/.cargo/config.toml`:
+
+```toml
+[target.aarch64-apple-darwin]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=/opt/homebrew/bin/mold"]
 ```
 
 Checks (the same ones CI runs on macOS and Windows):
