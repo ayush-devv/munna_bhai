@@ -6,7 +6,8 @@ use tracing::debug;
 
 fn dev_origin() -> String {
     let port = std::env::var("SCREEN_ASSISTANT_UI_PORT").unwrap_or_else(|_| "5173".into());
-    format!("http://127.0.0.1:{port}")
+    // Must match tauri.conf `devUrl` host — devCsp allows localhost, not 127.0.0.1.
+    format!("http://localhost:{port}")
 }
 
 /// Panel entry in the Vite MPA.
@@ -44,8 +45,12 @@ pub fn sync_panel_to_vite(app: &AppHandle) {
         };
         for attempt in 0..40 {
             if let Some(w) = app.get_webview_window(super::PANEL) {
+                if w.url().ok().as_ref() == Some(&target) {
+                    debug!("panel already on vite");
+                    return;
+                }
                 if w.navigate(target.clone()).is_ok() {
-                    debug!("panel navigated to vite");
+                    debug!(%target, "panel navigated to vite");
                     return;
                 }
             }
