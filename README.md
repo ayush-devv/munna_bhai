@@ -18,12 +18,13 @@ locally; viewers in Zoom/Meet/Teams generally do not.
 | **⌥B** (Alt+B) | Capture the whole display under the cursor |
 | **⌥V** (Alt+V) | Verify: capture again and answer with the deep model, skipping the cache |
 | **⌥R** (Alt+R) | Region: drag a rectangle on any monitor; Esc cancels |
+| **⌥P** (Alt+P) | **Lock panel** to the main screen (toggle); stays on top and re-snaps if moved; press again to unlock |
 | **⌥M** (Alt+M) | **MCQ**: capture display under cursor — answer is only the correct choice (panel hidden until the answer) |
 | **⌥H** (Alt+H) | **HLD**: high-level layered component diagram (panel hidden until the answer) |
 | **⌥L** (Alt+L) | **LLD**: modules, APIs, data model (panel hidden until the answer) |
 | **⌥D** (Alt+D) | **DSA**: capture display — C++ solution + time/space complexity (panel hidden until the answer) |
 
-The answer panel stays **pinned to your primary (main) monitor** (top-right, always on top), even when you work on other displays. Each mode uses its own system prompt in `config/pipeline.toml` under `[modes.*]`.
+The panel is pinned to the main monitor when shown; use **⌥P** to **lock** it there across displays and Spaces until you toggle off. Normally it also stays (top-right, always on top), even when you work on other displays. Each mode uses its own system prompt in `config/pipeline.toml` under `[modes.*]`.
 
 
 A new hotkey press cancels whatever request is in flight. 👍 / 👎 in the panel records feedback; 👎 retries

@@ -139,6 +139,8 @@ pub struct AppState {
     pub selectors: Mutex<HashMap<String, DisplayRef>>,
     pub capturer: Arc<dyn crate::capture::Capturer>,
     pub cfg: OnceLock<Arc<crate::config::PipelineConfig>>,
+    /// When true, panel stays on the primary monitor; stealth capture will not hide it.
+    pub panel_locked: Mutex<bool>,
 }
 
 impl AppState {
@@ -159,6 +161,7 @@ pub struct AppStatus {
     #[serde(flatten)]
     pub startup: StartupStatus,
     pub permission: PermissionState,
+    pub panel_locked: bool,
     pub debug: bool,
 }
 
@@ -167,6 +170,7 @@ pub fn get_app_status(state: State<'_, AppState>) -> AppStatus {
     AppStatus {
         startup: state.startup.lock().map(|s| s.clone()).unwrap_or_default(),
         permission: state.capturer.check_permission(),
+        panel_locked: state.panel_locked.lock().map(|g| *g).unwrap_or(false),
         debug: cfg!(debug_assertions),
     }
 }

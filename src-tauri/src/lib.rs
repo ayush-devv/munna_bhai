@@ -14,6 +14,7 @@ mod lab_stealth;
 mod ldb_guard;
 mod dev_ui;
 mod panel_pin;
+mod panel_lock;
 pub mod assist_mode;
 
 use std::collections::HashMap;
@@ -45,6 +46,7 @@ pub fn run() {
             selectors: Mutex::new(HashMap::new()),
             capturer: capture::capturer(),
             cfg: OnceLock::new(),
+            panel_locked: Mutex::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             ipc::get_app_status,
@@ -69,6 +71,15 @@ pub fn run() {
             if let Some(panel) = app.get_webview_window(PANEL) {
                 lab_stealth::harden_window(&panel);
                 panel_pin::pin_panel_to_primary(&handle, &panel);
+                let h = handle.clone();
+                panel.on_window_event(move |event| {
+                    use tauri::WindowEvent;
+                    if matches!(event, WindowEvent::Moved { .. } | WindowEvent::Resized { .. }) {
+                        if let Some(w) = h.get_webview_window(PANEL) {
+                            panel_lock::enforce_if_locked(&h, &w);
+                        }
+                    }
+                });
             }
             if let Err(e) = trigger::hotkeys::register(&handle) {
                 warn!(%e, "hotkeys");
@@ -234,6 +245,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn hide_panel(app: &AppHandle) {
+    if panel_lock::is_locked(app) {
+        return;
+    }
     if let Some(w) = app.get_webview_window(PANEL) {
         let _ = w.hide();
     }
@@ -243,6 +257,7 @@ pub(crate) fn show_panel(app: &AppHandle) {
     ensure_panel(app);
     if let Some(w) = app.get_webview_window(PANEL) {
         panel_pin::pin_panel_to_primary(app, &w);
+        panel_lock::enforce_if_locked(app, &w);
         let _ = w.show();
         let _ = w.set_focus();
     }
@@ -252,6 +267,7 @@ pub(crate) fn show_panel(app: &AppHandle) {
 pub fn ensure_panel(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(PANEL) {
         panel_pin::pin_panel_to_primary(app, &w);
+        panel_lock::enforce_if_locked(app, &w);
         return;
     }
     let r = WebviewWindowBuilder::new(app, PANEL, dev_ui::panel_url())

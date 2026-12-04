@@ -187,6 +187,9 @@ export default function App() {
         </div>
       )}
       {appStatusError && <div className="error-text">Could not load app status: {appStatusError}</div>}
+      {appStatus?.panel_locked && (
+        <div className="muted small">Panel locked to main screen (⌥P to unlock)</div>
+      )}
 
       {showKeyForm && <ApiKeyForm onSaved={onKeySaved} />}
       {showPermission && <PermissionCard onChanged={() => void refreshStatus()} />}
@@ -257,7 +260,9 @@ export default function App() {
         </div>
       )}
 
-      <footer className="hotkeys">⌥A window · ⌥S display · ⌥V verify (deep model) · ⌥R region</footer>
+      <footer className="hotkeys">
+        ⌥P lock panel · ⌥M MCQ · ⌥H HLD · ⌥L LLD · ⌥D DSA · ⌥B display · ⌥A window · ⌥V verify · ⌥R region
+      </footer>
     </div>
   );
 }

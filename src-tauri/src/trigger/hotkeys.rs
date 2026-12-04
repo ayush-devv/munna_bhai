@@ -23,9 +23,10 @@ pub enum HotkeyAction {
     Hld,
     Lld,
     Dsa,
+    TogglePanelLock,
 }
 
-const BINDINGS: [(Code, HotkeyAction); 8] = [
+const BINDINGS: [(Code, HotkeyAction); 9] = [
     (Code::KeyA, HotkeyAction::ActiveWindow),
     (Code::KeyB, HotkeyAction::Display),
     (Code::KeyV, HotkeyAction::Verify),
@@ -34,6 +35,7 @@ const BINDINGS: [(Code, HotkeyAction); 8] = [
     (Code::KeyH, HotkeyAction::Hld),
     (Code::KeyL, HotkeyAction::Lld),
     (Code::KeyD, HotkeyAction::Dsa),
+    (Code::KeyP, HotkeyAction::TogglePanelLock),
 ];
 
 impl HotkeyAction {
@@ -93,6 +95,10 @@ pub fn register(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
+    if matches!(action, HotkeyAction::TogglePanelLock) {
+        crate::panel_lock::toggle(app);
+        return;
+    }
     let state = app.state::<AppState>();
     let display = cursor_display(app);
     let msg = match action {
@@ -127,6 +133,7 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
             verify: false,
             mode: AssistMode::Lld,
         },
+        HotkeyAction::TogglePanelLock => unreachable!(),
         HotkeyAction::Dsa => OrchMsg::Trigger {
             target: CaptureTarget::Display(display),
             verify: false,
