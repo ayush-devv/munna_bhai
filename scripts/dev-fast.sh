@@ -4,7 +4,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/src-tauri/target}"
+# shellcheck source=ensure-cargo-target.sh
+source "$ROOT/scripts/ensure-cargo-target.sh"
+
 UI_PORT="${SCREEN_ASSISTANT_UI_PORT:-5173}"
 BIN="$CARGO_TARGET_DIR/debug/screen-assistant"
 TAURI_SKIP='{"build":{"beforeDevCommand":"","beforeBuildCommand":""}}'
@@ -54,6 +56,7 @@ fi
 if [[ ! -x "$BIN" ]]; then
   echo "first run: building screen-assistant (can take many minutes) ..."
 fi
+echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
 cargo build --bin screen-assistant
 
 echo "launching $BIN"

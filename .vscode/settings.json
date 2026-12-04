@@ -1,0 +1,8 @@
+{
+  "terminal.integrated.env.osx": {
+    "CARGO_TARGET_DIR": "${workspaceFolder}/src-tauri/target"
+  },
+  "terminal.integrated.env.linux": {
+    "CARGO_TARGET_DIR": "${workspaceFolder}/src-tauri/target"
+  }
+}

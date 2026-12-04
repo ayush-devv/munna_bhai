@@ -7,6 +7,7 @@
     "dev:stop": "./scripts/dev-stop.sh",
     "dev:stop:all": "./scripts/dev-stop.sh --all",
     "dev:restart": "./scripts/dev-restart.sh",
-    "dev:full": "./scripts/dev-fast.sh --watch"
+    "dev:full": "./scripts/dev-fast.sh --watch",
+    "dev:repair": "./scripts/repair-cargo-target.sh"
   }
 }

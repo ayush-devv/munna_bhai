@@ -56,6 +56,10 @@ npm run dev:restart      # stop app + start again (fast incremental build)
 npm run dev:full         # `cargo tauri dev --watch` when editing Rust often
 ```
 
+**Cursor/sandbox `libsqlite3-sys` / `bindgen.rs` missing:** Cursor may set `CARGO_TARGET_DIR` to a
+temp cache. Use `npm run dev` (not raw `npx tauri dev`), or run `./scripts/repair-cargo-target.sh` once.
+Open the repo with `munna_bhai` as the workspace folder so `.vscode/settings.json` pins the local target.
+
 `src-tauri/.cargo/config.toml` pins `target-dir` so every toolchain/engine shares the same
 `src-tauri/target/` cache. `dev-fast.sh` reuses Vite on :5173 when it is already listening.
 
