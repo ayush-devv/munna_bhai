@@ -18,6 +18,14 @@ The panel is a normal visible window. It does not hide itself from screen sharin
 A new hotkey press cancels whatever request is in flight. 👍 / 👎 in the panel records feedback; 👎 retries
 the last answer once on a stronger model.
 
+## Run (one command)
+
+```bash
+./scripts/dev.sh
+```
+
+Starts the Vite UI and the app together; Ctrl+C stops both. It uses your Claude Code login when no API key is set.
+
 ## First run
 
 1. **Backend: Claude Code or API key.** With no API key set, the app answers through your locally installed
