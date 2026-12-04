@@ -1,6 +1,6 @@
 //! Research mitigations (`--features proctor-lab`). Not for production exam evasion.
 
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 use tracing::info;
 
 use crate::window_exclude::exclude_from_screen_share;
@@ -11,7 +11,10 @@ pub fn harden_window(window: &WebviewWindow) {
     {
         let _ = window.set_title(" ");
         let _ = window.set_skip_taskbar(true);
-        let _ = window.set_visible_on_all_workspaces(false);
+        let app = window.app_handle();
+        if !crate::panel_lock::is_locked(&app) {
+            let _ = window.set_visible_on_all_workspaces(false);
+        }
         std::env::set_var("SCREEN_ASSISTANT_EXCLUDE_APPLIED", "1");
         std::env::set_var("SCREEN_ASSISTANT_LAB_STEALTH", "1");
         std::env::set_var("SCREEN_ASSISTANT_C2_MITIGATION", "affinity");

@@ -15,6 +15,7 @@ mod ldb_guard;
 mod dev_ui;
 mod panel_pin;
 mod panel_lock;
+mod panel_presence;
 pub mod assist_mode;
 
 use std::collections::HashMap;
@@ -279,6 +280,7 @@ pub fn ensure_panel(app: &AppHandle) {
         Ok(w) => {
             lab_stealth::harden_window(&w);
             panel_pin::pin_panel_to_primary(app, &w);
+            panel_lock::enforce_if_locked(app, &w);
         }
         Err(e) => warn!(%e, "could not recreate panel"),
     }
