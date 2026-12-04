@@ -8,8 +8,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/ensure-cargo-target.sh"
 
 UI_PORT="${SCREEN_ASSISTANT_UI_PORT:-5173}"
+export SCREEN_ASSISTANT_UI_PORT="$UI_PORT"
 BIN="$CARGO_TARGET_DIR/debug/screen-assistant"
 TAURI_SKIP='{"build":{"beforeDevCommand":"","beforeBuildCommand":""}}'
+PANEL_URL="http://127.0.0.1:${UI_PORT}/panel/index.html"
 
 WATCH=false
 EXTRA=()
@@ -25,22 +27,35 @@ vite_listening() {
   lsof -iTCP:"$UI_PORT" -sTCP:LISTEN >/dev/null 2>&1
 }
 
+vite_ready() {
+  local code
+  code=$(curl -s -o /dev/null -w "%{http_code}" "$PANEL_URL" 2>/dev/null || echo "000")
+  [[ "$code" == "200" ]]
+}
+
 start_vite() {
   echo "starting vite on :$UI_PORT ..."
   npm run dev --prefix "$ROOT/ui" &
   local i
-  for i in $(seq 1 60); do
-    vite_listening && return 0
+  for i in $(seq 1 80); do
+    if vite_ready; then
+      echo "vite ready at $PANEL_URL"
+      return 0
+    fi
     sleep 0.25
   done
-  echo "error: vite did not bind to :$UI_PORT" >&2
+  echo "error: vite did not serve $PANEL_URL" >&2
   exit 1
 }
 
-if ! vite_listening; then
-  start_vite
+if vite_ready; then
+  echo "reusing vite at $PANEL_URL"
+elif vite_listening; then
+  echo "waiting for vite to serve panel ..."
+  for _ in $(seq 1 40); do vite_ready && break; sleep 0.25; done
+  vite_ready || { echo "error: vite up but $PANEL_URL not ready" >&2; exit 1; }
 else
-  echo "reusing vite on :$UI_PORT"
+  start_vite
 fi
 
 cd "$ROOT/src-tauri"

@@ -12,6 +12,7 @@ pub mod trigger;
 mod window_exclude;
 mod lab_stealth;
 mod ldb_guard;
+mod dev_ui;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -59,6 +60,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             lab_stealth::mark_startup_lab_mode();
+            dev_ui::sync_panel_to_vite(&handle);
             start(&handle);
             build_tray(&handle)?;
             if let Some(panel) = app.get_webview_window(PANEL) {
@@ -234,7 +236,7 @@ pub fn ensure_panel(app: &AppHandle) {
     if app.get_webview_window(PANEL).is_some() {
         return;
     }
-    let r = WebviewWindowBuilder::new(app, PANEL, WebviewUrl::App("panel/index.html".into()))
+    let r = WebviewWindowBuilder::new(app, PANEL, dev_ui::panel_url())
         .title("Screen Assistant")
         .inner_size(440.0, 640.0)
         .always_on_top(true)

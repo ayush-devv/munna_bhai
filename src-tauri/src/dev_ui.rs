@@ -1,0 +1,61 @@
+//! Development webview URLs — debug builds load the Vite dev server, not empty `ui/dist`.
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager, Url, WebviewUrl};
+use tracing::debug;
+
+fn dev_origin() -> String {
+    let port = std::env::var("SCREEN_ASSISTANT_UI_PORT").unwrap_or_else(|_| "5173".into());
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Panel entry in the Vite MPA.
+pub fn panel_url() -> WebviewUrl {
+    #[cfg(dev)]
+    {
+        let url = format!("{}/panel/index.html", dev_origin());
+        if let Ok(parsed) = url.parse::<Url>() {
+            return WebviewUrl::External(parsed);
+        }
+    }
+    WebviewUrl::App("panel/index.html".into())
+}
+
+/// Region selector entry in the Vite MPA.
+pub fn selector_url() -> WebviewUrl {
+    #[cfg(dev)]
+    {
+        let url = format!("{}/selector/index.html", dev_origin());
+        if let Ok(parsed) = url.parse::<Url>() {
+            return WebviewUrl::External(parsed);
+        }
+    }
+    WebviewUrl::App("selector/index.html".into())
+}
+
+/// Point the panel at Vite once the dev server is up (avoids a blank webview on fast restart).
+#[cfg(dev)]
+pub fn sync_panel_to_vite(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let target: Url = match panel_url() {
+            WebviewUrl::External(u) => u,
+            _ => return,
+        };
+        for attempt in 0..40 {
+            if let Some(w) = app.get_webview_window(super::PANEL) {
+                if w.navigate(target.clone()).is_ok() {
+                    debug!("panel navigated to vite");
+                    return;
+                }
+            }
+            if attempt == 0 {
+                debug!("waiting for vite before panel navigate");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+}
+
+#[cfg(not(dev))]
+pub fn sync_panel_to_vite(_app: &AppHandle) {}

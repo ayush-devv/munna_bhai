@@ -21,7 +21,7 @@ pub fn open_all(app: &AppHandle) -> tauri::Result<()> {
         let pos = m.position().to_logical::<f64>(scale);
         let size = m.size().to_logical::<f64>(scale);
         let window =
-            WebviewWindowBuilder::new(app, &label, WebviewUrl::App("selector/index.html".into()))
+            WebviewWindowBuilder::new(app, &label, crate::dev_ui::selector_url())
                 .title("Select region")
                 .position(pos.x, pos.y)
                 .inner_size(size.width, size.height)
