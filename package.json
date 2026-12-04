@@ -3,7 +3,8 @@
   "private": true,
   "description": "Screen Assistant monorepo dev entrypoints",
   "scripts": {
-    "dev": "./scripts/dev-fast.sh",
+    "dev": "./scripts/dev.sh",
+    "dev:release": "./scripts/dev.sh --release",
     "dev:stop": "./scripts/dev-stop.sh",
     "dev:stop:all": "./scripts/dev-stop.sh --all",
     "dev:restart": "./scripts/dev-restart.sh",
