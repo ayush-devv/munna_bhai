@@ -13,6 +13,8 @@ mod window_exclude;
 mod lab_stealth;
 mod ldb_guard;
 mod dev_ui;
+mod panel_pin;
+pub mod assist_mode;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -53,6 +55,7 @@ pub fn run() {
             ipc::region_cancel,
             ipc::get_history,
             ipc::set_api_key,
+            ipc::clear_api_key,
             ipc::request_permission,
             ipc::open_permission_settings,
             ipc::dev_trigger,
@@ -65,6 +68,7 @@ pub fn run() {
             build_tray(&handle)?;
             if let Some(panel) = app.get_webview_window(PANEL) {
                 lab_stealth::harden_window(&panel);
+                panel_pin::pin_panel_to_primary(&handle, &panel);
             }
             if let Err(e) = trigger::hotkeys::register(&handle) {
                 warn!(%e, "hotkeys");
@@ -161,6 +165,12 @@ fn select_llm_backend(cfg: &config::PipelineConfig) -> (Option<Arc<dyn LlmBacken
 }
 
 /// Picks the LLM backend per `[backend] kind`. Returns the backend and a label for the panel.
+pub(crate) fn build_llm_backend_from_config(
+    cfg: &config::PipelineConfig,
+) -> (Option<Arc<dyn LlmBackend>>, Option<String>) {
+    build_backend(cfg)
+}
+
 fn build_backend(cfg: &config::PipelineConfig) -> (Option<Arc<dyn LlmBackend>>, Option<String>) {
     use config::BackendKind;
     let kind = cfg.backend.kind;
@@ -223,9 +233,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn show_panel(app: &AppHandle) {
+pub fn hide_panel(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(PANEL) {
+        let _ = w.hide();
+    }
+}
+
+pub(crate) fn show_panel(app: &AppHandle) {
     ensure_panel(app);
     if let Some(w) = app.get_webview_window(PANEL) {
+        panel_pin::pin_panel_to_primary(app, &w);
         let _ = w.show();
         let _ = w.set_focus();
     }
@@ -233,7 +250,8 @@ fn show_panel(app: &AppHandle) {
 
 /// Recreates the panel if it was closed or crashed.
 pub fn ensure_panel(app: &AppHandle) {
-    if app.get_webview_window(PANEL).is_some() {
+    if let Some(w) = app.get_webview_window(PANEL) {
+        panel_pin::pin_panel_to_primary(app, &w);
         return;
     }
     let r = WebviewWindowBuilder::new(app, PANEL, dev_ui::panel_url())
@@ -242,7 +260,10 @@ pub fn ensure_panel(app: &AppHandle) {
         .always_on_top(true)
         .build();
     match r {
-        Ok(w) => lab_stealth::harden_window(&w),
+        Ok(w) => {
+            lab_stealth::harden_window(&w);
+            panel_pin::pin_panel_to_primary(app, &w);
+        }
         Err(e) => warn!(%e, "could not recreate panel"),
     }
 }

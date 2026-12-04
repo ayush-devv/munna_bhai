@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::capture::{CaptureTarget, CssRect, DisplayRef, PermissionState};
 use crate::llm::Usage;
+use crate::assist_mode::AssistMode;
 use crate::orchestrator::messages::OrchMsg;
 use crate::orchestrator::OrchestratorHandle;
 use crate::store::db::{DbHandle, HistoryItem};
@@ -93,6 +94,9 @@ pub struct TauriSink(pub AppHandle);
 
 impl UiSink for TauriSink {
     fn emit(&self, ev: UiEvent) {
+        if matches!(ev, UiEvent::AnswerStart { .. }) {
+            crate::show_panel(&self.0);
+        }
         let _ = self.0.emit_to("panel", ev.name(), &ev);
     }
 }
@@ -239,6 +243,7 @@ pub fn region_selected(
             viewport: (viewport.width, viewport.height),
         },
         verify: false,
+        mode: AssistMode::Default,
     })
 }
 
@@ -259,16 +264,12 @@ pub async fn get_history(
 #[tauri::command]
 pub fn set_api_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
     let key = key.trim().to_string();
-    if key.starts_with("sk-ant-oat") {
+    if crate::secrets::is_claude_code_login_token(&key) {
         return Err("That's a Claude Code login token, not an API key. Leave the key empty: \
                     the app uses your local Claude Code login automatically (needs `claude` installed and logged in)."
             .into());
     }
-    if !(key.starts_with("sk-ant-")
-        && key.len() > 20
-        && key.is_ascii()
-        && !key.contains(char::is_whitespace))
-    {
+    if !crate::secrets::looks_like_anthropic_api_key(&key) {
         return Err("That doesn't look like an Anthropic API key (sk-ant-…)".into());
     }
     let cfg = state.cfg.get().cloned().ok_or("config not loaded")?;
@@ -279,6 +280,20 @@ pub fn set_api_key(state: State<'_, AppState>, key: String) -> Result<(), String
     if let Ok(mut s) = state.startup.lock() {
         s.has_api_key = true;
         s.key_source = Some("keychain".into());
+    }
+    Ok(())
+}
+
+
+#[tauri::command]
+pub fn clear_api_key(state: State<'_, AppState>) -> Result<(), String> {
+    let _ = crate::secrets::delete_api_key();
+    let cfg = state.cfg.get().cloned().ok_or("config not loaded")?;
+    let (backend, source) = crate::build_llm_backend_from_config(&cfg);
+    state.send(OrchMsg::SetBackend(backend))?;
+    if let Ok(mut s) = state.startup.lock() {
+        s.has_api_key = source.as_deref() == Some("keychain");
+        s.key_source = source;
     }
     Ok(())
 }
@@ -326,9 +341,14 @@ pub fn dev_trigger(app: AppHandle, mode: String) -> Result<(), String> {
         return Err("not available".into());
     }
     let action = match mode.as_str() {
+        "m" => crate::trigger::hotkeys::HotkeyAction::Mcq,
+        "h" => crate::trigger::hotkeys::HotkeyAction::Hld,
+        "l" => crate::trigger::hotkeys::HotkeyAction::Lld,
+        "d" => crate::trigger::hotkeys::HotkeyAction::Dsa,
         "a" => crate::trigger::hotkeys::HotkeyAction::ActiveWindow,
         "v" => crate::trigger::hotkeys::HotkeyAction::Verify,
         "r" => crate::trigger::hotkeys::HotkeyAction::Region,
+        "b" => crate::trigger::hotkeys::HotkeyAction::Display,
         _ => crate::trigger::hotkeys::HotkeyAction::Display,
     };
     crate::trigger::hotkeys::dispatch(&app, action);

@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 
+use crate::assist_mode::AssistMode;
 use crate::preprocess::Prepared;
 
 pub const MAX_PRIOR: usize = 3;
@@ -28,10 +29,11 @@ pub struct Capture {
     pub exchanges: Vec<Exchange>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Session {
     prior: VecDeque<PriorSummary>,
     current: Option<Capture>,
+    active_mode: AssistMode,
 }
 
 /// Everything the prompt builder needs for one request.
@@ -44,10 +46,20 @@ pub struct PromptContext {
     pub question: String,
 }
 
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            prior: VecDeque::new(),
+            current: None,
+            active_mode: AssistMode::Default,
+        }
+    }
+}
+
 impl Session {
     /// A new capture becomes current; the previous one is summarised — unless it is the same
     /// screen, which would only duplicate the current context.
-    pub fn start_capture(&mut self, hash: u64, prepared: Option<Prepared>) {
+    pub fn start_capture(&mut self, hash: u64, prepared: Option<Prepared>, mode: AssistMode) {
         if let Some(old) = self.current.take() {
             if old.hash == hash {
                 self.current = Some(Capture {
@@ -55,6 +67,7 @@ impl Session {
                     prepared: prepared.or(old.prepared),
                     exchanges: Vec::new(),
                 });
+                self.active_mode = mode;
                 return;
             }
             if let Some(last) = old.exchanges.last() {
@@ -73,6 +86,11 @@ impl Session {
             prepared,
             exchanges: Vec::new(),
         });
+        self.active_mode = mode;
+    }
+
+    pub fn capture_mode(&self) -> AssistMode {
+        self.active_mode
     }
 
     pub fn current_hash(&self) -> Option<u64> {
@@ -182,14 +200,14 @@ mod tests {
     #[test]
     fn followups_accumulate_and_new_capture_summarises() {
         let mut s = Session::default();
-        s.start_capture(1, Some(prep(1)));
+        s.start_capture(1, Some(prep(1)), AssistMode::Default);
         s.record(1, 0, String::new(), "READ: an IDE\nANSWER: 42".into());
         assert_eq!(s.next_index(), Some(1));
         s.record(1, 1, "why?".into(), "because".into());
         let ctx = s.context(2, "and?").unwrap();
         assert_eq!(ctx.exchanges.len(), 2);
 
-        s.start_capture(2, Some(prep(2)));
+        s.start_capture(2, Some(prep(2)), AssistMode::Default);
         let ctx = s.context(0, "").unwrap();
         assert_eq!(
             ctx.prior,
@@ -204,7 +222,7 @@ mod tests {
     #[test]
     fn escalation_replaces_answer_and_stale_capture_is_ignored() {
         let mut s = Session::default();
-        s.start_capture(1, Some(prep(1)));
+        s.start_capture(1, Some(prep(1)), AssistMode::Default);
         s.record(1, 0, String::new(), "weak".into());
         s.record(1, 0, String::new(), "strong".into());
         assert_eq!(s.current_exchanges().len(), 1);
@@ -244,9 +262,9 @@ mod tests {
     #[test]
     fn recapturing_same_screen_does_not_summarise_itself() {
         let mut s = Session::default();
-        s.start_capture(5, Some(prep(5)));
+        s.start_capture(5, Some(prep(5)), AssistMode::Default);
         s.record(5, 0, String::new(), "READ: x".into());
-        s.start_capture(5, None); // cache hit on the same screen: image kept
+        s.start_capture(5, None, AssistMode::Default); // cache hit on the same screen: image kept
         let ctx = s.context(0, "").unwrap();
         assert!(ctx.prior.is_empty());
         assert_eq!(ctx.prepared.hash, 5);
@@ -256,10 +274,10 @@ mod tests {
     fn prior_is_bounded() {
         let mut s = Session::default();
         for h in 0..6 {
-            s.start_capture(h, Some(prep(h)));
+            s.start_capture(h, Some(prep(h)), AssistMode::Default);
             s.record(h, 0, String::new(), format!("READ: screen {h}"));
         }
-        s.start_capture(100, Some(prep(100)));
+        s.start_capture(100, Some(prep(100)), AssistMode::Default);
         assert_eq!(s.context(0, "").unwrap().prior.len(), MAX_PRIOR);
     }
 

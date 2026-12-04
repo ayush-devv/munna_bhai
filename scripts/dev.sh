@@ -6,6 +6,7 @@
 #   ./scripts/dev.sh --release  optimized build (still uses proctor-lab feature)
 set -euo pipefail
 
+export PATH="$HOME/.local/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=ensure-cargo-target.sh
 source "$ROOT/scripts/ensure-cargo-target.sh"

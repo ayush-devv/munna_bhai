@@ -101,6 +101,7 @@ export const api = {
   cancelRequest: () => invoke<void>("cancel_request"),
   getHistory: (limit: number) => invoke<HistoryItem[]>("get_history", { limit }),
   setApiKey: (key: string) => invoke<void>("set_api_key", { key }),
+  clearApiKey: () => invoke<void>("clear_api_key"),
   requestPermission: () => invoke<boolean>("request_permission"),
   openPermissionSettings: () => invoke<void>("open_permission_settings"),
   devTrigger: (mode: DevMode) => invoke<void>("dev_trigger", { mode }),

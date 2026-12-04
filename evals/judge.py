@@ -35,6 +35,40 @@ Rubric:
 Reply with only a JSON object, no prose and no code fence: {{"verdict": "correct" | "partial" | "wrong", "reason": "<one sentence>"}}"""
 
 
+
+
+def mode_format_check(answer: str, label: dict) -> tuple[bool, list[str]]:
+    """Extra format rules for assist modes (mcq / hld / lld / dsa)."""
+    mode = (label.get("mode") or "").strip().lower()
+    if not mode:
+        return True, []
+    low = answer.lower()
+    problems: list[str] = []
+    if mode == "mcq":
+        if "read:" in low or "why:" in low:
+            problems.append("mcq: no READ/WHY sections")
+        if "```" in answer:
+            problems.append("mcq: no code fences")
+    elif mode in ("hld", "system_design"):
+        if "read:" in low or "why:" in low:
+            problems.append("hld: diagram only")
+        if "```" in answer:
+            problems.append("hld: no code fences")
+    elif mode == "lld":
+        if "read:" in low or "why:" in low:
+            problems.append("lld: structured LLD only")
+        if "```" in answer:
+            problems.append("lld: no markdown code fences")
+    elif mode == "dsa":
+        if "```cpp" not in answer and "``` c++" not in answer:
+            problems.append("dsa: missing ```cpp block")
+        if "time complexity:" not in low:
+            problems.append("dsa: missing Time complexity line")
+        if "space complexity:" not in low:
+            problems.append("dsa: missing Space complexity line")
+    return (not problems, problems)
+
+
 def deterministic_check(answer: str, label: dict) -> tuple[bool, list[str]]:
     """Case-insensitive: all of must_contain, at least one of must_contain_any (if given), none of must_not_contain."""
     low = answer.lower()
@@ -82,7 +116,9 @@ def make_llm_judge(client: Any, model: str) -> JudgeFn:
 
 
 def score_item(answer: str, label: dict, judge_fn: JudgeFn) -> dict:
-    ok, problems = deterministic_check(answer, label)
+    ok, problems = mode_format_check(answer, label)
+    if ok:
+        ok, problems = deterministic_check(answer, label)
     if not ok:
         return {"score": 0.0, "deterministic_ok": False, "deterministic_problems": problems, "verdict": None, "judge_reason": None}
     v = judge_fn(label, answer)

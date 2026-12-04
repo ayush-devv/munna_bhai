@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::messages::OrchMsg;
 use super::{spawn, Deps, OrchestratorHandle};
+use crate::assist_mode::AssistMode;
 use crate::capture::mock::MockCapturer;
 use crate::capture::{CaptureError, CaptureTarget, RawFrame};
 use crate::config::test_config;
@@ -59,6 +60,7 @@ impl H {
     fn trigger(&self, verify: bool) {
         self.send(OrchMsg::Trigger {
             target: CaptureTarget::Display(None),
+            mode: AssistMode::Default,
             verify,
         });
     }
@@ -349,6 +351,7 @@ async fn missing_api_key_reports_config_error() {
     orch.tx
         .send(OrchMsg::Trigger {
             target: CaptureTarget::Display(None),
+            mode: AssistMode::Default,
             verify: false,
         })
         .unwrap();

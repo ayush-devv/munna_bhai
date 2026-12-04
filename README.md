@@ -15,9 +15,16 @@ locally; viewers in Zoom/Meet/Teams generally do not.
 | Hotkey | Action |
 |--------|--------|
 | **⌥A** (Alt+A) | Capture the front window (falls back to the display under the cursor) |
-| **⌥S** (Alt+S) | Capture the whole display under the cursor |
+| **⌥B** (Alt+B) | Capture the whole display under the cursor |
 | **⌥V** (Alt+V) | Verify: capture again and answer with the deep model, skipping the cache |
 | **⌥R** (Alt+R) | Region: drag a rectangle on any monitor; Esc cancels |
+| **⌥M** (Alt+M) | **MCQ**: capture display under cursor — answer is only the correct choice (panel hidden until the answer) |
+| **⌥H** (Alt+H) | **HLD**: high-level layered component diagram (panel hidden until the answer) |
+| **⌥L** (Alt+L) | **LLD**: modules, APIs, data model (panel hidden until the answer) |
+| **⌥D** (Alt+D) | **DSA**: capture display — C++ solution + time/space complexity (panel hidden until the answer) |
+
+The answer panel stays **pinned to your primary (main) monitor** (top-right, always on top), even when you work on other displays. Each mode uses its own system prompt in `config/pipeline.toml` under `[modes.*]`.
+
 
 A new hotkey press cancels whatever request is in flight. 👍 / 👎 in the panel records feedback; 👎 retries
 the last answer once on a stronger model.

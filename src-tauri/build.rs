@@ -10,6 +10,7 @@ fn main() {
             "cancel_request",
             "get_history",
             "set_api_key",
+            "clear_api_key",
             "request_permission",
             "open_permission_settings",
             "dev_trigger",

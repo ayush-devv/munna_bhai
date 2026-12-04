@@ -13,6 +13,7 @@ pub struct PipelineConfig {
     pub router: RouterConfig,
     pub timeouts: TimeoutConfig,
     pub prompt: PromptConfig,
+    pub modes: ModesConfig,
     #[serde(default)]
     pub cache: CacheConfig,
     #[serde(default)]
@@ -93,9 +94,41 @@ pub struct TimeoutConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+
 pub struct PromptConfig {
     pub system: String,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModeProfile {
+    pub system: String,
+    #[serde(default)]
+    pub question: Option<String>,
+    /// "fast", "balanced", or "deep"; empty = use the normal router.
+    #[serde(default)]
+    pub tier: String,
+}
+
+impl ModeProfile {
+    pub fn tier_parsed(&self) -> Option<crate::router::Tier> {
+        match self.tier.trim().to_lowercase().as_str() {
+            "" => None,
+            "fast" => Some(crate::router::Tier::Fast),
+            "deep" => Some(crate::router::Tier::Deep),
+            _ => Some(crate::router::Tier::Balanced),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModesConfig {
+    pub default: ModeProfile,
+    pub mcq: ModeProfile,
+    pub hld: ModeProfile,
+    pub lld: ModeProfile,
+    pub dsa: ModeProfile,
+}
+
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CacheConfig {

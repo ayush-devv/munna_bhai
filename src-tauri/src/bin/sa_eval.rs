@@ -10,11 +10,13 @@ use std::sync::Arc;
 
 use screen_assistant_lib::capture::RawFrame;
 use screen_assistant_lib::config::{self, PipelineConfig};
+use screen_assistant_lib::assist_mode::AssistMode;
 use screen_assistant_lib::llm::prompt::build_messages_body;
 use screen_assistant_lib::preprocess::{self, hash::frame_key};
-use screen_assistant_lib::router::route;
+use screen_assistant_lib::assist_mode::route_with_mode;
 use screen_assistant_lib::store::session::PromptContext;
-use serde_json::json;
+use serde_json::{json, Value};
+use std::collections::HashMap;
 
 struct Args {
     golden: PathBuf,
@@ -57,6 +59,27 @@ fn load_config(path: Option<&Path>) -> Result<PipelineConfig, String> {
         .map_err(|e| e.to_string())
 }
 
+fn load_labels(golden: &Path) -> HashMap<String, String> {
+    let path = golden.join("labels.jsonl");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let row: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+        let Some(id) = row.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let mode = row.get("mode").and_then(|v| v.as_str()).unwrap_or("default");
+        map.insert(id.to_string(), mode.to_string());
+    }
+    map
+}
+
 fn load_png(path: &Path) -> Result<RawFrame, String> {
     let img = image::open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
@@ -91,6 +114,7 @@ async fn run() -> Result<(), String> {
     tokio::task::spawn_blocking(preprocess::ocr::warm_up)
         .await
         .map_err(|e| e.to_string())?;
+    let labels = load_labels(&args.golden);
     for path in pngs {
         let id = path
             .file_stem()
@@ -102,7 +126,11 @@ async fn run() -> Result<(), String> {
         let (prepared, timings) = preprocess::prepare(frame, hash, &cfg.preprocess)
             .await
             .map_err(|e| format!("{id}: {e}"))?;
-        let (tier, reason) = route(&prepared, args.verify, &cfg);
+        let mode = labels
+            .get(&id)
+            .map(|s| AssistMode::from_label(s))
+            .unwrap_or(AssistMode::Default);
+        let (tier, reason) = route_with_mode(&prepared, args.verify, &cfg, mode);
         let model = tier.model(&cfg).to_string();
         let ocr_words = prepared
             .ocr
@@ -115,9 +143,10 @@ async fn run() -> Result<(), String> {
             exchanges: vec![],
             question: String::new(),
         };
-        let body = build_messages_body(&cfg, &ctx, &model);
+        let body = build_messages_body(&cfg, &ctx, &model, mode);
         let row = json!({
             "id": id,
+            "mode": mode.label(),
             "tier": format!("{tier:?}"),
             "reason": reason,
             "model": model,

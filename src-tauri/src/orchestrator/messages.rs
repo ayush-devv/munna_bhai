@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use crate::assist_mode::AssistMode;
 use crate::capture::{CaptureError, CaptureTarget, RawFrame};
 use crate::llm::{LlmBackend, TokenEvent};
 use crate::preprocess::{PrepError, PrepTimings, Prepared};
@@ -12,6 +13,7 @@ pub enum OrchMsg {
     Trigger {
         target: CaptureTarget,
         verify: bool,
+        mode: AssistMode,
     },
     FollowUp {
         text: String,

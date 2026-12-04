@@ -6,6 +6,20 @@ export function ApiKeyForm({ onSaved }: { onSaved: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const clearClaude = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.clearApiKey();
+      setKey("");
+      onSaved();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const save = async () => {
     const trimmed = key.trim();
     if (!trimmed) return;
@@ -24,7 +38,12 @@ export function ApiKeyForm({ onSaved }: { onSaved: () => void }) {
 
   return (
     <div className="card">
-      <div className="card-title">Anthropic API key</div>
+      <div className="card-title">LLM: Claude Code (local) or API key</div>
+      <p className="muted small">
+        Leave the key empty to use your local Claude Code login (
+        <code>claude</code> installed and logged in). Only paste a real Anthropic API key (
+        <code>sk-ant-…</code>), not a Claude Code token.
+      </p>
       <form
         className="row"
         onSubmit={(e) => {
@@ -41,7 +60,15 @@ export function ApiKeyForm({ onSaved }: { onSaved: () => void }) {
           onChange={(e) => setKey(e.target.value)}
         />
         <button type="submit" className="btn" disabled={busy || !key.trim()}>
-          {busy ? "Saving…" : "Save"}
+          {busy ? "Saving…" : "Save API key"}
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={busy}
+          onClick={() => void clearClaude()}
+        >
+          Use Claude Code
         </button>
       </form>
       {error && <div className="error-text">{error}</div>}

@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "panel",
   "description": "Answer panel: listen to orchestrator events and call the panel commands. No window/webview/app core permissions, no plugins.",
-  "windows": ["panel"],
+  "windows": [
+    "panel"
+  ],
   "permissions": [
     "core:event:default",
     "allow-get-app-status",
@@ -11,6 +13,7 @@
     "allow-cancel-request",
     "allow-get-history",
     "allow-set-api-key",
+    "allow-clear-api-key",
     "allow-request-permission",
     "allow-open-permission-settings",
     "allow-dev-trigger"

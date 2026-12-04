@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
+use crate::assist_mode::AssistMode;
 use crate::config::PipelineConfig;
 use crate::store::session::PromptContext;
 
@@ -14,7 +15,12 @@ pub const DEFAULT_QUESTION: &str = "Answer the most prominent question or task o
 ///   user: [image (cache_control), OCR hint + first question]
 ///   assistant / user … follow-up exchanges on this capture
 ///   user: current question (only when it isn't the first exchange)
-pub fn build_messages_body(cfg: &PipelineConfig, ctx: &PromptContext, model: &str) -> Value {
+pub fn build_messages_body(
+    cfg: &PipelineConfig,
+    ctx: &PromptContext,
+    model: &str,
+    mode: AssistMode,
+) -> Value {
     let mut messages: Vec<Value> = Vec::new();
 
     for p in &ctx.prior {
@@ -30,6 +36,12 @@ pub fn build_messages_body(cfg: &PipelineConfig, ctx: &PromptContext, model: &st
         .first()
         .map(|e| e.question.as_str())
         .unwrap_or(ctx.question.as_str());
+    let first_question = mode
+        .profile(cfg)
+        .question
+        .as_deref()
+        .filter(|q| !q.trim().is_empty())
+        .unwrap_or(first_question);
 
     let mut capture_text = String::new();
     if let Some(ocr) = ctx.prepared.ocr.as_ref().filter(|o| !o.0.trim().is_empty()) {
@@ -70,7 +82,7 @@ pub fn build_messages_body(cfg: &PipelineConfig, ctx: &PromptContext, model: &st
         "model": model,
         "max_tokens": cfg.anthropic.max_tokens,
         "stream": true,
-        "system": cfg.prompt.system,
+        "system": mode.profile(cfg).system,
         "messages": messages,
     })
 }
@@ -121,7 +133,7 @@ mod tests {
 
     #[test]
     fn first_question_shape() {
-        let body = build_messages_body(&test_config(), &ctx(vec![], ""), "m");
+        let body = build_messages_body(&test_config(), &ctx(vec![], ""), "m", AssistMode::Default);
         assert_eq!(roles(&body), ["user", "assistant", "user"]);
         let cap = &body["messages"][2]["content"];
         assert_eq!(cap[0]["type"], "image");
@@ -146,7 +158,7 @@ mod tests {
                 answer: "A2".into(),
             },
         ];
-        let body = build_messages_body(&test_config(), &ctx(ex, "and then?"), "m");
+        let body = build_messages_body(&test_config(), &ctx(ex, "and then?"), "m", AssistMode::Default);
         assert_eq!(
             roles(&body),
             [
@@ -163,7 +175,7 @@ mod tests {
         assert_eq!(msgs[4]["content"], "User question: why?");
         assert_eq!(msgs[6]["content"], "User question: and then?");
         // The image turn is identical to the first-question request → cacheable prefix.
-        let first = build_messages_body(&test_config(), &ctx(vec![], ""), "m");
+        let first = build_messages_body(&test_config(), &ctx(vec![], ""), "m", AssistMode::Default);
         assert_eq!(msgs[2], first["messages"][2]);
     }
 }

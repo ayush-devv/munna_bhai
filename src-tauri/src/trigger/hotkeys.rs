@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager, Monitor};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tracing::warn;
 
+use crate::assist_mode::AssistMode;
 use crate::capture::{CaptureTarget, DisplayRef};
 use crate::ipc::AppState;
 use crate::orchestrator::messages::OrchMsg;
@@ -18,14 +19,32 @@ pub enum HotkeyAction {
     Display,
     Verify,
     Region,
+    Mcq,
+    Hld,
+    Lld,
+    Dsa,
 }
 
-const BINDINGS: [(Code, HotkeyAction); 4] = [
+const BINDINGS: [(Code, HotkeyAction); 8] = [
     (Code::KeyA, HotkeyAction::ActiveWindow),
-    (Code::KeyS, HotkeyAction::Display),
+    (Code::KeyB, HotkeyAction::Display),
     (Code::KeyV, HotkeyAction::Verify),
     (Code::KeyR, HotkeyAction::Region),
+    (Code::KeyM, HotkeyAction::Mcq),
+    (Code::KeyH, HotkeyAction::Hld),
+    (Code::KeyL, HotkeyAction::Lld),
+    (Code::KeyD, HotkeyAction::Dsa),
 ];
+
+impl HotkeyAction {
+    /// Mode hotkeys hide the panel and wait before capture so nothing from this app appears on screen.
+    pub fn stealth_capture(self) -> bool {
+        matches!(
+            self,
+            HotkeyAction::Mcq | HotkeyAction::Hld | HotkeyAction::Lld | HotkeyAction::Dsa
+        )
+    }
+}
 
 static LAST_FIRE: Mutex<Option<HashMap<HotkeyAction, Instant>>> = Mutex::new(None);
 
@@ -80,14 +99,38 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
         HotkeyAction::ActiveWindow => OrchMsg::Trigger {
             target: CaptureTarget::ActiveWindow { fallback: display },
             verify: false,
+            mode: AssistMode::Default,
         },
         HotkeyAction::Display => OrchMsg::Trigger {
             target: CaptureTarget::Display(display),
             verify: false,
+            mode: AssistMode::Default,
         },
         HotkeyAction::Verify => OrchMsg::Trigger {
             target: CaptureTarget::Display(display),
             verify: true,
+            mode: AssistMode::Default,
+        },
+
+        HotkeyAction::Mcq => OrchMsg::Trigger {
+            target: CaptureTarget::Display(display),
+            verify: false,
+            mode: AssistMode::Mcq,
+        },
+        HotkeyAction::Hld => OrchMsg::Trigger {
+            target: CaptureTarget::Display(display),
+            verify: false,
+            mode: AssistMode::Hld,
+        },
+        HotkeyAction::Lld => OrchMsg::Trigger {
+            target: CaptureTarget::Display(display),
+            verify: false,
+            mode: AssistMode::Lld,
+        },
+        HotkeyAction::Dsa => OrchMsg::Trigger {
+            target: CaptureTarget::Display(display),
+            verify: false,
+            mode: AssistMode::Dsa,
         },
         HotkeyAction::Region => {
             let _ = state.send(OrchMsg::Cancel);
@@ -97,10 +140,16 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
             return;
         }
     };
+    let stealth = action.stealth_capture();
+    if stealth {
+        crate::hide_panel(app);
+    }
     if let Err(e) = state.send(msg) {
         warn!(%e, "hotkey ignored");
     }
-    crate::ensure_panel(app);
+    if !stealth {
+        crate::ensure_panel(app);
+    }
 }
 
 /// The monitor under the mouse cursor.

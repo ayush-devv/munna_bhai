@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 use uuid::Uuid;
 
+use crate::assist_mode::{route_with_mode, AssistMode};
 use crate::capture::{CaptureError, CaptureTarget, Capturer, RawFrame};
 use crate::config::PipelineConfig;
 use crate::ipc::{RequestKind, StatusUi, UiEvent, UiSink};
@@ -32,6 +33,7 @@ use messages::{OrchMsg, PrepOutcome};
 
 const WATCHDOG_TICK: Duration = Duration::from_millis(250);
 const REGION_SETTLE: Duration = Duration::from_millis(120);
+const STEALTH_SETTLE: Duration = Duration::from_millis(150);
 
 pub struct Deps {
     pub cfg: Arc<PipelineConfig>,
@@ -72,6 +74,7 @@ struct Active {
     kind: RequestKind,
     stage: Stage,
     verify: bool,
+    mode: AssistMode,
     target: &'static str,
     tier: Option<Tier>,
     model: String,
@@ -138,7 +141,7 @@ impl Actor {
 
     fn handle(&mut self, msg: OrchMsg) {
         match msg {
-            OrchMsg::Trigger { target, verify } => self.on_trigger(target, verify),
+            OrchMsg::Trigger { target, verify, mode } => self.on_trigger(target, verify, mode),
             OrchMsg::FollowUp { text } => self.on_followup(text),
             OrchMsg::Feedback { req_id, value } => self.on_feedback(req_id, value),
             OrchMsg::Cancel => {
@@ -179,24 +182,31 @@ impl Actor {
 
     // ───────────────────────────── triggers ─────────────────────────────
 
-    fn on_trigger(&mut self, target: CaptureTarget, verify: bool) {
+    fn on_trigger(&mut self, target: CaptureTarget, verify: bool, mode: AssistMode) {
         let label = target.label();
         let req_id = self.begin(
             RequestKind::Capture,
             String::new(),
             verify,
+            mode,
             label,
             Stage::Capturing,
         );
         self.status(StatusUi::Capturing);
         let a = self.active.as_ref().expect("just started");
+        let mode = a.mode;
         let (cancel, capturer, tx) = (
             a.cancel.clone(),
             self.deps.capturer.clone(),
             self.tx.clone(),
         );
         tokio::spawn(async move {
-            if matches!(target, CaptureTarget::Region { .. }) {
+            if mode != AssistMode::Default {
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(STEALTH_SETTLE) => {}
+                }
+            } else if matches!(target, CaptureTarget::Region { .. }) {
                 // Selector overlays were just closed; let the compositor drop them first.
                 tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -220,21 +230,23 @@ impl Actor {
                 RequestKind::FollowUp,
                 text,
                 false,
+                AssistMode::Default,
                 "followup",
                 Stage::Preparing,
             );
             self.fail(
                 req_id,
                 "state",
-                "Capture something first (⌥S, ⌥A or ⌥R).".into(),
+                "Capture something first (⌥B, ⌥A or ⌥R).".into(),
                 false,
             );
             return;
         };
         self.begin(
             RequestKind::FollowUp,
-            text,
+            text.clone(),
             false,
+            self.session.capture_mode(),
             "followup",
             Stage::Preparing,
         );
@@ -321,6 +333,11 @@ impl Actor {
         }
         self.status(StatusUi::Thinking);
 
+        let (verify, mode) = self
+            .active
+            .as_ref()
+            .map(|a| (a.verify, a.mode))
+            .unwrap_or((false, AssistMode::Default));
         let (tx, cache, cfg) = (
             self.tx.clone(),
             self.deps.cache.clone(),
@@ -336,8 +353,7 @@ impl Actor {
                         .await
                         .map_err(|e| PrepError::Encode(e.to_string()))?;
                 let hash_ms = t.elapsed().as_millis() as u64;
-                // Verify always asks the deep model; everything else may be served from cache.
-                if !verify {
+                if !verify && mode == AssistMode::Default {
                     if let Some(answer) = cache.get(hash) {
                         return Ok(PrepOutcome::Hit {
                             hash,
@@ -410,7 +426,8 @@ impl Actor {
                 match kind {
                     RequestKind::Capture => {
                         self.pending_frame = None;
-                        self.session.start_capture(hash, Some(prepared));
+                        let mode = self.active.as_ref().map(|a| a.mode).unwrap_or(AssistMode::Default);
+                        self.session.start_capture(hash, Some(prepared), mode);
                         if let Some(a) = self.active.as_mut() {
                             a.capture_hash = Some(hash);
                             a.index = 0;
@@ -473,7 +490,7 @@ impl Actor {
             answer: answer.text.clone(),
         }));
 
-        self.session.start_capture(hash, None);
+        self.session.start_capture(hash, None, self.session.capture_mode());
         self.session
             .record(hash, 0, String::new(), answer.text.clone());
         self.pending_frame = Some((hash, frame));
@@ -504,7 +521,7 @@ impl Actor {
             return;
         };
         if a.tier.is_none() {
-            let (tier, reason) = route(&prepared, a.verify, &cfg);
+            let (tier, reason) = route_with_mode(&prepared, a.verify, &cfg, a.mode);
             a.tier = Some(tier);
             self.deps.db.metric(
                 &a.req_id.to_string(),
@@ -541,7 +558,7 @@ impl Actor {
         a.answer.clear();
         let req = LlmRequest {
             model: a.model.clone(),
-            body: build_messages_body(&cfg, &ctx, &a.model),
+            body: build_messages_body(&cfg, &ctx, &a.model, a.mode),
         };
         let (req_id, cancel, tx) = (a.req_id, a.cancel.clone(), self.tx.clone());
         let mut rx = llm.spawn_stream(req, cancel.clone());
@@ -701,6 +718,7 @@ impl Actor {
             RequestKind::Escalation,
             c.question,
             false,
+            self.session.capture_mode(),
             "escalation",
             Stage::Preparing,
         );
@@ -726,6 +744,7 @@ impl Actor {
         kind: RequestKind,
         question: String,
         verify: bool,
+        mode: AssistMode,
         target: &'static str,
         stage: Stage,
     ) -> Uuid {
@@ -744,6 +763,7 @@ impl Actor {
             kind,
             stage,
             verify,
+            mode,
             target,
             tier: None,
             model: String::new(),
@@ -763,11 +783,13 @@ impl Actor {
             return;
         };
         a.stage = Stage::Preparing;
-        let (req_id, cancel, tx, cfg) = (
+        let (req_id, cancel, tx, cfg, _verify, _mode) = (
             a.req_id,
             a.cancel.clone(),
             self.tx.clone(),
             self.deps.cfg.clone(),
+            a.verify,
+            a.mode,
         );
         tokio::spawn(async move {
             let result = tokio::select! {
