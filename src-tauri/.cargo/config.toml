@@ -1,0 +1,4 @@
+# Keep artifacts under src-tauri/target (Cursor/sandbox engines often use a
+# separate CARGO_TARGET_DIR and force cold 10–30 min rebuilds).
+[build]
+target-dir = "target"

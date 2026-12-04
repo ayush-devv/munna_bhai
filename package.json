@@ -1,0 +1,12 @@
+{
+  "name": "screen-assistant",
+  "private": true,
+  "description": "Screen Assistant monorepo dev entrypoints",
+  "scripts": {
+    "dev": "./scripts/dev-fast.sh",
+    "dev:stop": "./scripts/dev-stop.sh",
+    "dev:stop:all": "./scripts/dev-stop.sh --all",
+    "dev:restart": "./scripts/dev-restart.sh",
+    "dev:full": "./scripts/dev-fast.sh --watch"
+  }
+}

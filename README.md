@@ -49,13 +49,15 @@ npm install --prefix ui            # one Vite multi-page app: ui/panel + ui/sele
 # First start (once): full Rust compile — often 10–30 min on a cold machine.
 cd src-tauri && CARGO_TARGET_DIR="$PWD/target" cargo tauri dev
 
-# Later starts (few seconds if `src-tauri/target/` is warm):
-./scripts/dev-fast.sh
+# Day-to-day (few seconds after the first build):
+npm run dev              # or ./scripts/dev-fast.sh
+npm run dev:stop         # quit the Rust app (keeps Vite on :5173)
+npm run dev:restart      # stop app + start again (fast incremental build)
+npm run dev:full         # `cargo tauri dev --watch` when editing Rust often
 ```
 
-`dev-fast.sh` keeps `CARGO_TARGET_DIR` under `src-tauri/target`, reuses Vite on :5173 when it is
-already running, and skips spawning a second UI dev server. Leave `npm run dev --prefix ui` running
-in another terminal if you restart the Rust app often.
+`src-tauri/.cargo/config.toml` pins `target-dir` so every toolchain/engine shares the same
+`src-tauri/target/` cache. `dev-fast.sh` reuses Vite on :5173 when it is already listening.
 
 Optional faster linker (one-time): `brew install mold` and add to `~/.cargo/config.toml`:
 
