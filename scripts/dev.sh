@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # One-command dev launcher: starts the Vite UI and the Tauri app; Ctrl+C stops both.
-#   ./scripts/dev.sh            (uses Claude Code login when no API key is set)
-#   ./scripts/dev.sh --release  (optimized build)
+#
+#   ./scripts/dev.sh              proctor-lab stealth + mock LLM (no Anthropic egress)
+#   ./scripts/dev.sh --real-llm   same stealth, real Claude Code / API backend
+#   ./scripts/dev.sh --release  optimized build (still uses proctor-lab feature)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,13 +22,31 @@ pkill -f "vite --port ${UI_PORT}" 2>/dev/null || true
 
 unset ANTHROPIC_API_KEY
 
+RELEASE=false
+CARGO_EXTRA=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --release)
+      RELEASE=true
+      shift
+      ;;
+    --real-llm)
+      export SCREEN_ASSISTANT_REAL_LOCAL_LAB=1
+      shift
+      ;;
+    *)
+      CARGO_EXTRA+=("$1")
+      shift
+      ;;
+  esac
+done
+
 cd "$ROOT/ui"
 [ -d node_modules ] || npm install
 npm run dev >"$VITE_LOG" 2>&1 &
 VITE_PID=$!
 trap 'kill $VITE_PID 2>/dev/null || true' EXIT INT TERM
 
-# Vite MPA has no site root — do not use curl -f on /. Port listen is enough.
 vite_listening() {
   lsof -iTCP:"$UI_PORT" -sTCP:LISTEN >/dev/null 2>&1
 }
@@ -55,8 +75,15 @@ fi
 
 cd "$ROOT/src-tauri"
 echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
-if [[ "${1:-}" == "--release" ]]; then
-  shift
-  exec cargo run --release --bin screen-assistant "$@"
+echo "proctor-lab: blank title, skip taskbar, share exclude, ldb hotkey defer"
+if [[ "${SCREEN_ASSISTANT_REAL_LOCAL_LAB:-}" == "1" ]]; then
+  echo "LLM: real (Claude Code / API per pipeline.toml)"
+else
+  echo "LLM: mock (no Anthropic egress); use --real-llm for real answers"
 fi
-exec cargo run --bin screen-assistant "$@"
+
+CARGO_LAB=(--features proctor-lab)
+if $RELEASE; then
+  exec cargo run --release "${CARGO_LAB[@]}" --bin screen-assistant "${CARGO_EXTRA[@]}"
+fi
+exec cargo run "${CARGO_LAB[@]}" --bin screen-assistant "${CARGO_EXTRA[@]}"
