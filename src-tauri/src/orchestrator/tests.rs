@@ -361,3 +361,126 @@ async fn missing_api_key_reports_config_error() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+fn notices(evs: &[UiEvent]) -> Vec<(Uuid, String)> {
+    evs.iter()
+        .filter_map(|e| match e {
+            UiEvent::Notice { req_id, message } => Some((*req_id, message.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn thumbs_down_on_deep_answer_explains_instead_of_hanging() {
+    let h = harness(vec![MockLlm::answer("deep")], 20_000);
+    h.trigger(true); // verify → deep tier
+    let evs = h.wait_done_count(1).await;
+    let id = starts(&evs)[0].0;
+    h.send(OrchMsg::Feedback {
+        req_id: id,
+        value: -1,
+    });
+    let evs = h.wait("notice", |e| !notices(e).is_empty()).await;
+    assert_eq!(
+        notices(&evs)[0].0,
+        id,
+        "notice is tagged with the rejected answer"
+    );
+    assert_eq!(starts(&evs).len(), 1, "no escalation request");
+    assert_eq!(h.llm.models().len(), 1);
+}
+
+#[tokio::test]
+async fn thumbs_down_on_cache_hit_of_earlier_screen_escalates() {
+    let h = harness(
+        vec![
+            MockLlm::answer("A on screen 1"),
+            MockLlm::answer("B on screen 2"),
+            MockLlm::answer("A escalated"),
+        ],
+        20_000,
+    );
+    h.trigger(false); // screen 1
+    h.wait_done_count(1).await;
+    h.cap.set_frame(frame(2));
+    h.trigger(false); // screen 2
+    h.wait_done_count(2).await;
+    h.cap.set_frame(frame(1));
+    h.trigger(false); // back to screen 1: cache hit, nothing encoded
+    let evs = h.wait_done_count(3).await;
+    let (hit, cached) = dones(&evs)[2];
+    assert!(cached);
+
+    h.send(OrchMsg::Feedback {
+        req_id: hit,
+        value: -1,
+    });
+    let evs = h.wait_done_count(4).await;
+    assert_eq!(starts(&evs)[3].1, RequestKind::Escalation);
+    assert!(notices(&evs).is_empty(), "{:?}", notices(&evs));
+    let cfg = test_config();
+    assert_eq!(h.llm.models()[2], cfg.tier.balanced.model);
+    let reqs = h.llm.requests.lock().unwrap();
+    let msgs = reqs[2].body["messages"].as_array().unwrap();
+    assert!(
+        msgs.iter().any(|m| m["content"][0]["type"] == "image"),
+        "the escalation was sent with the lazily prepared image"
+    );
+}
+
+#[tokio::test]
+async fn watchdog_spares_a_long_answer_that_keeps_streaming() {
+    let mut slow = vec![Step::Ev(TokenEvent::Start { model: "m".into() })];
+    for _ in 0..8 {
+        slow.push(Step::Sleep(Duration::from_millis(150)));
+        slow.push(Step::Ev(TokenEvent::Delta("x".into())));
+    }
+    slow.push(Step::Ev(TokenEvent::Done {
+        usage: Default::default(),
+        ttft_ms: 1,
+        total_ms: 1,
+    }));
+    // ~1.2 s in total, but never more than 150 ms without progress.
+    let h = harness(vec![slow], 400);
+    h.trigger(false);
+    let evs = h
+        .wait("done or error", |e| {
+            !dones(e).is_empty() || !errors(e).is_empty()
+        })
+        .await;
+    assert!(errors(&evs).is_empty(), "{:?}", errors(&evs));
+}
+
+#[tokio::test]
+async fn escalation_after_full_session_does_not_resend_rejected_answer() {
+    let mut scripts = vec![MockLlm::answer("A0")];
+    for i in 1..=crate::store::session::MAX_EXCHANGES {
+        scripts.push(MockLlm::answer(&format!("A{i}")));
+    }
+    scripts.push(MockLlm::answer("strong"));
+    let h = harness(scripts, 20_000);
+    h.trigger(false);
+    h.wait_done_count(1).await;
+    let n = crate::store::session::MAX_EXCHANGES;
+    for i in 1..=n {
+        h.send(OrchMsg::FollowUp {
+            text: format!("q{i}"),
+        });
+        h.wait_done_count(i + 1).await;
+    }
+    // The last answer ("A{n}") was stored after the session was full; reject it.
+    let evs = h.ui.events();
+    let last = dones(&evs)[n].0;
+    h.send(OrchMsg::Feedback {
+        req_id: last,
+        value: -1,
+    });
+    h.wait_done_count(n + 2).await;
+    let reqs = h.llm.requests.lock().unwrap();
+    let body = reqs.last().unwrap().body.to_string();
+    assert!(
+        !body.contains(&format!("\"A{n}\"")),
+        "rejected answer must not be in the escalation prompt"
+    );
+}

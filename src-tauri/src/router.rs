@@ -115,12 +115,47 @@ fn looks_like_code(text: &str, r: &RouterConfig) -> bool {
     hits >= 3 || (hits >= 1 && braces >= r.ocr_code_min_braces)
 }
 
+/// Escalates when the model hedges in its actual answer. Only the `ANSWER:` section is checked
+/// (when present), so words like "unclear" in READ/WHY/CODE don't trigger a paid re-run.
 pub fn should_escalate(answer: &str, cfg: &PipelineConfig) -> bool {
-    let lower = answer.to_lowercase();
+    let lower = answer_section(answer).to_lowercase();
     cfg.router
         .escalate_phrases
         .iter()
         .any(|p| !p.is_empty() && lower.contains(&p.to_lowercase()))
+}
+
+/// The text from the `ANSWER:` label up to the next `WHY:`/`CODE:` label (markdown `*`/`#`
+/// and list numbering tolerated). Falls back to the whole answer when there is no label.
+fn answer_section(answer: &str) -> &str {
+    let label = |line: &str| -> Option<&'static str> {
+        let l = line
+            .trim_start_matches(|c: char| {
+                c == '*' || c == '#' || c == '.' || c.is_ascii_digit() || c.is_whitespace()
+            })
+            .to_ascii_uppercase();
+        ["ANSWER", "WHY", "CODE", "READ"]
+            .into_iter()
+            .find(|k| l.starts_with(k) && l[k.len()..].trim_start_matches('*').starts_with(':'))
+    };
+    let mut start = None;
+    let mut end = answer.len();
+    let mut offset = 0;
+    for line in answer.split_inclusive('\n') {
+        match (label(line), start) {
+            (Some("ANSWER"), None) => start = Some(offset),
+            (Some(_), Some(_)) => {
+                end = offset;
+                break;
+            }
+            _ => {}
+        }
+        offset += line.len();
+    }
+    match start {
+        Some(s) => &answer[s..end],
+        None => answer,
+    }
 }
 
 #[cfg(test)]
@@ -234,5 +269,19 @@ mod tests {
         let cfg = test_config();
         assert!(should_escalate("The value is UNCLEAR from the image", &cfg));
         assert!(!should_escalate("The text is cut off at the bottom", &cfg));
+    }
+
+    #[test]
+    fn phrases_only_count_in_the_answer_section() {
+        let cfg = test_config();
+        let confident =
+            "READ: an unclear spec\nANSWER: 42\nWHY: the docs are unclear but the test says 42";
+        assert!(!should_escalate(confident, &cfg));
+        let hedged = "**READ:** a form\n**ANSWER:** Not sure — the value is cut off\n**WHY:** x";
+        assert!(should_escalate(hedged, &cfg));
+        let numbered = "1. READ: a page\n2. ANSWER: It is unclear\n3. WHY: blurry";
+        assert!(should_escalate(numbered, &cfg));
+        // No labels at all: the whole text counts (old behaviour).
+        assert!(should_escalate("It is unclear what this shows", &cfg));
     }
 }

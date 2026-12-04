@@ -181,11 +181,13 @@ async fn run(
     cancel: &CancellationToken,
 ) -> Result<(), LlmError> {
     let started = Instant::now();
-    let workdir = std::env::temp_dir().join("screen-assistant-claude");
-    let _ = std::fs::create_dir_all(&workdir);
+    // A fresh, private, empty directory per run: `--setting-sources project` loads
+    // `.claude/settings.json` from the cwd, so a shared fixed path could pick up planted settings.
+    let workdir = WorkDir::create()
+        .map_err(|e| LlmError::Other(format!("Couldn't create a temp dir for Claude Code: {e}")))?;
     let mut child = Command::new(&bin)
         .args(&args)
-        .current_dir(&workdir)
+        .current_dir(&workdir.0)
         // Use the Claude Code login, never an API key that happens to be in the env.
         .env_remove("ANTHROPIC_API_KEY")
         .stdin(Stdio::piped())
@@ -206,15 +208,23 @@ async fn run(
         "parent_tool_use_id": null,
         "session_id": "",
     });
+    // Write stdin from its own task: the image is often MBs, larger than the pipe buffer, and a
+    // CLI that stops reading must not block cancellation. Killing the child ends the write (EPIPE).
     if let Some(mut stdin) = child.stdin.take() {
         let mut buf = serde_json::to_vec(&line).unwrap_or_default();
         buf.push(b'\n');
-        if let Err(e) = stdin.write_all(&buf).await {
-            warn!(%e, "claude stdin");
-        }
-        // Dropping stdin closes it: one message, then the run ends.
+        tokio::spawn(async move {
+            if let Err(e) = stdin.write_all(&buf).await {
+                warn!(%e, "claude stdin");
+            }
+            // Dropping stdin closes it: one message, then the run ends.
+        });
     }
-    let mut stderr = child.stderr.take();
+    // Drain stderr continuously (keeping only the tail) so a chatty CLI never fills the pipe.
+    let stderr = child
+        .stderr
+        .take()
+        .map(|s| tokio::spawn(read_tail(s, 4096)));
     let stdout = child
         .stdout
         .take()
@@ -314,11 +324,23 @@ async fn run(
     }
 
     // stdout closed without a `result` line: report what the CLI said on stderr.
-    let mut err = String::new();
-    if let Some(s) = stderr.as_mut() {
-        let _ = s.read_to_string(&mut err).await;
-    }
-    let status = child.wait().await.ok();
+    // Bounded waits: a child that closed stdout but keeps running must not hang this task.
+    let grace = Duration::from_secs(2);
+    let status = match tokio::time::timeout(grace, child.wait()).await {
+        Ok(s) => s.ok(),
+        Err(_) => {
+            let _ = child.start_kill();
+            None
+        }
+    };
+    let err = match stderr {
+        Some(task) => tokio::time::timeout(grace, task)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
     let tail: String = err
         .trim()
         .chars()
@@ -336,6 +358,48 @@ async fn run(
         if tail.is_empty() { "" } else { ": " },
         tail
     )))
+}
+
+/// Reads `r` to EOF, keeping only the last `keep` bytes.
+async fn read_tail(mut r: impl tokio::io::AsyncRead + Unpin, keep: usize) -> String {
+    let mut tail: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match r.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > keep {
+                    tail.drain(..tail.len() - keep);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
+}
+
+/// A per-run temp directory, removed on drop.
+struct WorkDir(PathBuf);
+
+impl WorkDir {
+    fn create() -> std::io::Result<Self> {
+        let dir =
+            std::env::temp_dir().join(format!("screen-assistant-claude-{}", uuid::Uuid::new_v4()));
+        // `create_dir` (not `_all`) fails if the path already exists — it is always ours.
+        std::fs::create_dir(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn classify(msg: &str) -> LlmError {
@@ -503,6 +567,58 @@ mod tests {
         let evs = collect(rx).await;
         assert!(t.elapsed() < Duration::from_secs(5));
         assert_eq!(evs.last(), Some(&TokenEvent::Error(LlmError::Cancelled)));
+    }
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        let bin = dir.join("claude");
+        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    fn big_request() -> LlmRequest {
+        let mut r = request();
+        // Far larger than a pipe buffer (~64 KB), so writing it blocks if nobody reads.
+        r.body["messages"][2]["content"][0]["source"]["data"] = json!("A".repeat(1 << 20));
+        r
+    }
+
+    #[tokio::test]
+    async fn cancel_works_when_cli_never_reads_stdin() {
+        let d = tmpdir("nostdin");
+        let bin = script(&d, "sleep 30");
+        let b = ClaudeCliBackend::new(&test_config(), bin);
+        let cancel = CancellationToken::new();
+        let rx = b.spawn_stream(big_request(), cancel.clone());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        cancel.cancel();
+        let evs = tokio::time::timeout(Duration::from_secs(2), collect(rx))
+            .await
+            .expect("cancel must not wait for the stdin write");
+        assert_eq!(evs.last(), Some(&TokenEvent::Error(LlmError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn chatty_stderr_does_not_block_the_answer() {
+        let d = tmpdir("stderr");
+        let result =
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{}}"#;
+        // 256 KB on stderr before answering: blocks forever if stderr isn't drained.
+        let bin = script(
+            &d,
+            &format!("cat > /dev/null\nhead -c 262144 /dev/zero | tr '\\0' x >&2\necho '{result}'"),
+        );
+        let b = ClaudeCliBackend::new(&test_config(), bin);
+        let evs = tokio::time::timeout(
+            Duration::from_secs(5),
+            collect(b.spawn_stream(big_request(), CancellationToken::new())),
+        )
+        .await
+        .expect("answer arrives");
+        assert!(
+            matches!(evs.last(), Some(TokenEvent::Done { .. })),
+            "{evs:?}"
+        );
     }
 
     #[tokio::test]

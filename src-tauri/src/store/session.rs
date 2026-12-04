@@ -110,23 +110,28 @@ impl Session {
     }
 
     /// Records (or, for an escalation, replaces) the answer at `index`.
-    /// Ignored if the capture changed in the meantime (hash mismatch).
-    pub fn record(&mut self, capture_hash: u64, index: usize, question: String, answer: String) {
-        let Some(cur) = self.current.as_mut() else {
-            return;
-        };
-        if cur.hash != capture_hash {
-            return;
-        }
+    /// Returns the slot the answer now occupies — which differs from `index` once the capture
+    /// is full and an old exchange was dropped — or `None` if the capture changed in the
+    /// meantime (hash mismatch) and nothing was recorded.
+    pub fn record(
+        &mut self,
+        capture_hash: u64,
+        index: usize,
+        question: String,
+        answer: String,
+    ) -> Option<usize> {
+        let cur = self.current.as_mut().filter(|c| c.hash == capture_hash)?;
         let ex = Exchange { question, answer };
         if index < cur.exchanges.len() {
             cur.exchanges[index] = ex;
             cur.exchanges.truncate(index + 1);
+            Some(index)
         } else {
             if cur.exchanges.len() >= MAX_EXCHANGES {
                 cur.exchanges.remove(1.min(cur.exchanges.len() - 1));
             }
             cur.exchanges.push(ex);
+            Some(cur.exchanges.len() - 1)
         }
     }
 
@@ -206,6 +211,34 @@ mod tests {
         assert_eq!(s.current_exchanges()[0].answer, "strong");
         s.record(99, 1, "q".into(), "from an old capture".into());
         assert_eq!(s.current_exchanges().len(), 1);
+    }
+
+    #[test]
+    fn record_reports_the_slot_used_once_full() {
+        let mut s = Session::default();
+        s.start_capture(1, Some(prep(1)));
+        for i in 0..MAX_EXCHANGES {
+            assert_eq!(s.record(1, i, format!("q{i}"), format!("a{i}")), Some(i));
+        }
+        // Full: the next answer is requested at MAX_EXCHANGES but lands in the last slot.
+        let slot = s.record(1, MAX_EXCHANGES, "q8".into(), "weak".into());
+        assert_eq!(slot, Some(MAX_EXCHANGES - 1));
+        // Replacing that slot (an escalation) must not drop yet another exchange.
+        assert_eq!(
+            s.record(1, slot.unwrap(), "q8".into(), "strong".into()),
+            slot
+        );
+        let ex = s.current_exchanges();
+        assert_eq!(ex.len(), MAX_EXCHANGES);
+        assert_eq!(ex.last().unwrap().answer, "strong");
+        assert!(ex.iter().all(|e| e.answer != "weak"));
+        // Context for re-asking that slot excludes the rejected answer.
+        let ctx = s.context(slot.unwrap(), "q8").unwrap();
+        assert!(ctx
+            .exchanges
+            .iter()
+            .all(|e| e.answer != "weak" && e.answer != "strong"));
+        assert_eq!(s.record(99, 0, String::new(), "stale".into()), None);
     }
 
     #[test]

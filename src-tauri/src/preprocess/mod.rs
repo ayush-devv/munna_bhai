@@ -2,6 +2,7 @@ pub mod hash;
 pub mod image;
 pub mod ocr;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,6 +43,23 @@ pub struct PrepTimings {
     pub ocr_timed_out: bool,
 }
 
+static OCR_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Exclusive right to run OCR; released on drop (including on panic).
+struct OcrSlot;
+
+impl OcrSlot {
+    fn try_take() -> Option<Self> {
+        (!OCR_BUSY.swap(true, Ordering::AcqRel)).then_some(OcrSlot)
+    }
+}
+
+impl Drop for OcrSlot {
+    fn drop(&mut self) {
+        OCR_BUSY.store(false, Ordering::Release);
+    }
+}
+
 /// Miss path: encode and OCR concurrently. OCR is best-effort and bounded by `ocr_timeout_ms`.
 pub async fn prepare(
     frame: Arc<RawFrame>,
@@ -67,10 +85,18 @@ pub async fn prepare(
     let ocr = async move {
         let t = tokio::time::Instant::now();
         // The blocking OCR call can't be interrupted; on timeout it finishes in the background
-        // and its result is dropped.
+        // and its result is dropped. Only one may run at a time, so rapid hotkey presses can't
+        // pile up abandoned OCR calls; while one is still running, this capture skips OCR.
+        let Some(slot) = OcrSlot::try_take() else {
+            debug!("ocr busy; skipping hint");
+            return (None, 0, false);
+        };
         let r = tokio::time::timeout(
             ocr_timeout,
-            tokio::task::spawn_blocking(move || ocr::recognize(&ocr_frame)),
+            tokio::task::spawn_blocking(move || {
+                let _slot = slot; // released when this call finishes, even if abandoned
+                ocr::recognize(&ocr_frame)
+            }),
         )
         .await;
         let elapsed = t.elapsed().as_millis() as u64;

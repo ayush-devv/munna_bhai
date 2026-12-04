@@ -66,6 +66,9 @@ struct Active {
     req_id: Uuid,
     cancel: CancellationToken,
     started: Instant,
+    /// Last time this request made progress (start, stage change, stream event).
+    /// The watchdog measures from here, so a long answer that keeps streaming is never cut off.
+    progress: Instant,
     kind: RequestKind,
     stage: Stage,
     verify: bool,
@@ -163,10 +166,15 @@ impl Actor {
         }
     }
 
-    fn is_active(&self, req_id: Uuid, stage: Stage) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|a| a.req_id == req_id && a.stage == stage)
+    /// True if `req_id` is the active request in `stage`; also counts as progress for the watchdog.
+    fn is_active(&mut self, req_id: Uuid, stage: Stage) -> bool {
+        match self.active.as_mut() {
+            Some(a) if a.req_id == req_id && a.stage == stage => {
+                a.progress = Instant::now();
+                true
+            }
+            _ => false,
+        }
     }
 
     // ───────────────────────────── triggers ─────────────────────────────
@@ -190,7 +198,10 @@ impl Actor {
         tokio::spawn(async move {
             if matches!(target, CaptureTarget::Region { .. }) {
                 // Selector overlays were just closed; let the compositor drop them first.
-                tokio::time::sleep(REGION_SETTLE).await;
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(REGION_SETTLE) => {}
+                }
             }
             let t = Instant::now();
             let result = tokio::select! {
@@ -256,17 +267,25 @@ impl Actor {
         if value >= 0 {
             return;
         }
-        let Some(c) = self.last_completed.clone().filter(|c| c.req_id == req_id) else {
-            return;
+        // Every 👎 gets a visible outcome: an escalation request or a notice saying why not.
+        let message = match self.last_completed.clone().filter(|c| c.req_id == req_id) {
+            None => "This answer can't be retried anymore — capture again.",
+            Some(c) if c.escalated => "This answer already came from the strongest model.",
+            Some(c) => {
+                if c.cacheable {
+                    // Never serve an answer the user rejected, even if the escalation is cancelled.
+                    self.deps.cache.evict(c.capture_hash);
+                }
+                if self.escalate(c) {
+                    return;
+                }
+                "That capture is no longer current — capture again to retry."
+            }
         };
-        if c.escalated {
-            return;
-        }
-        if c.cacheable {
-            // Never serve an answer the user rejected, even if the escalation is cancelled.
-            self.deps.cache.evict(c.capture_hash);
-        }
-        self.escalate(c);
+        self.deps.ui.emit(UiEvent::Notice {
+            req_id,
+            message: message.into(),
+        });
     }
 
     // ───────────────────────────── stage results ─────────────────────────────
@@ -443,6 +462,17 @@ impl Actor {
             .db
             .metric(&req_id.to_string(), "cache_hit", total_ms, target, None);
 
+        // Persist a row so history and 👍/👎 work for cached answers too.
+        self.deps.db.send(DbMsg::Turn(TurnRow {
+            id: req_id.to_string(),
+            hash,
+            model: answer.model.clone(),
+            question: String::new(),
+            read_line: read_line(&answer.text),
+            ocr_text: None,
+            answer: answer.text.clone(),
+        }));
+
         self.session.start_capture(hash, None);
         self.session
             .record(hash, 0, String::new(), answer.text.clone());
@@ -593,8 +623,12 @@ impl Actor {
 
         let hash = a.capture_hash.unwrap_or_default();
         let tier = a.tier.unwrap_or(Tier::Fast);
-        self.session
-            .record(hash, a.index, a.question.clone(), a.answer.clone());
+        // The session may store the answer in a different slot than requested (it trims old
+        // exchanges once full); an escalation must replace that slot, not the requested one.
+        let index = self
+            .session
+            .record(hash, a.index, a.question.clone(), a.answer.clone())
+            .unwrap_or(a.index);
         if a.cacheable {
             self.deps.cache.put(
                 hash,
@@ -628,29 +662,41 @@ impl Actor {
             req_id: a.req_id,
             tier,
             question: a.question,
-            index: a.index,
+            index,
             capture_hash: hash,
             cacheable: a.cacheable,
             escalated,
         };
         self.last_completed = Some(completed.clone());
-        if !escalated && should_escalate(&a.answer, &self.deps.cfg) {
-            self.escalate(completed);
-        } else {
+        let auto_escalated =
+            !escalated && should_escalate(&a.answer, &self.deps.cfg) && self.escalate(completed);
+        if !auto_escalated {
             self.status(StatusUi::Idle);
         }
     }
 
     /// One step up the tier ladder for the same question on the same capture.
-    fn escalate(&mut self, c: Completed) {
+    /// Returns `false` (and starts nothing) when there is no tier above or the capture is gone.
+    fn escalate(&mut self, c: Completed) -> bool {
         let Some(next) = c.tier.escalate() else {
-            return;
+            return false;
         };
-        if self.session.current_hash() != Some(c.capture_hash)
-            || self.session.current_prepared().is_none()
-        {
-            return; // the user has moved on to another capture
+        if self.session.current_hash() != Some(c.capture_hash) {
+            return false; // the user has moved on to another capture
         }
+        // A cache-hit capture has no encoded image yet: prepare it from the kept frame.
+        let frame = if self.session.current_prepared().is_some() {
+            None
+        } else {
+            match self
+                .pending_frame
+                .clone()
+                .filter(|(h, _)| *h == c.capture_hash)
+            {
+                Some((_, f)) => Some(f),
+                None => return false,
+            }
+        };
         self.begin(
             RequestKind::Escalation,
             c.question,
@@ -665,7 +711,11 @@ impl Actor {
             a.cacheable = c.cacheable;
         }
         self.status(StatusUi::Escalating);
-        self.start_stream();
+        match frame {
+            Some(f) => self.spawn_prepare(f, c.capture_hash),
+            None => self.start_stream(),
+        }
+        true
     }
 
     // ───────────────────────────── helpers ─────────────────────────────
@@ -690,6 +740,7 @@ impl Actor {
             req_id,
             cancel: CancellationToken::new(),
             started: Instant::now(),
+            progress: Instant::now(),
             kind,
             stage,
             verify,
@@ -756,7 +807,7 @@ impl Actor {
         let Some(a) = self.active.as_ref() else {
             return;
         };
-        if a.started.elapsed() > limit {
+        if a.progress.elapsed() > limit {
             let req_id = a.req_id;
             self.fail(
                 req_id,

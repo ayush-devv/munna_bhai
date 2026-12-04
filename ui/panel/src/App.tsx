@@ -232,7 +232,10 @@ export default function App() {
             >
               👎
             </button>
-            {feedback === "down" && <span className="muted small">Asking a stronger model…</span>}
+            {/* A notice after 👎 means no escalation will come (it says why). */}
+            {feedback === "down" && !notice && (
+              <span className="muted small">Asking a stronger model…</span>
+            )}
             {feedback === "up" && <span className="muted small">Thanks!</span>}
           </div>
         )}
