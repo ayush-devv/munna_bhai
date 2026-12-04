@@ -16,6 +16,7 @@
     "allow-clear-api-key",
     "allow-request-permission",
     "allow-open-permission-settings",
-    "allow-dev-trigger"
+    "allow-dev-trigger",
+    "allow-toggle-panel-lock"
   ]
 }

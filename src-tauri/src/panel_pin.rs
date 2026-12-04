@@ -16,6 +16,13 @@ pub fn pin_position(
 }
 
 pub fn pin_panel_to_primary(app: &AppHandle, window: &WebviewWindow) {
+    pin_geometry(app, window);
+    crate::panel_presence::elevate_panel(window);
+    
+    crate::panel_presence::apply_space_sticky(window);
+}
+
+pub fn pin_geometry(app: &AppHandle, window: &WebviewWindow) {
     let Some(monitor) = primary_monitor(app) else {
         return;
     };
@@ -34,11 +41,6 @@ pub fn pin_panel_to_primary(app: &AppHandle, window: &WebviewWindow) {
         (win_size.width, win_size.height),
     );
     let _ = window.set_position(Position::Logical(LogicalPosition::new(x, y)));
-    #[cfg(not(feature = "proctor-lab"))]
-    {
-        // Stay visible when the user changes Spaces on the main display.
-        let _ = window.set_visible_on_all_workspaces(true);
-    }
 }
 
 fn primary_monitor(app: &AppHandle) -> Option<tauri::Monitor> {

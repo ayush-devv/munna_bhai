@@ -3659,6 +3659,7 @@ version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "block2",
  "bytes",
  "futures-util",
  "image",

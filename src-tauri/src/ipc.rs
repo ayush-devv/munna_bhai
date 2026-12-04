@@ -163,6 +163,7 @@ pub struct AppStatus {
     pub permission: PermissionState,
     pub panel_locked: bool,
     pub debug: bool,
+    pub screen_capture_identity: Option<String>,
 }
 
 #[tauri::command]
@@ -172,8 +173,15 @@ pub fn get_app_status(state: State<'_, AppState>) -> AppStatus {
         permission: state.capturer.check_permission(),
         panel_locked: state.panel_locked.lock().map(|g| *g).unwrap_or(false),
         debug: cfg!(debug_assertions),
+        screen_capture_identity: std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned()),
     }
 }
+
+#[tauri::command]
+pub fn toggle_panel_lock(app: tauri::AppHandle) -> bool {
+    crate::panel_lock::toggle(&app)
+}
+
 
 #[tauri::command]
 pub fn ask_followup(state: State<'_, AppState>, text: String) -> Result<(), String> {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   api,
   errMsg,
@@ -52,6 +53,17 @@ export default function App() {
     }
   }, []);
 
+  const togglePanelLock = useCallback(async () => {
+    try {
+      const locked = await api.togglePanelLock();
+      setAppStatus((s) => (s ? { ...s, panel_locked: locked } : s));
+      setAppStatusError(null);
+    } catch (e) {
+      setActionError(errMsg(e));
+    }
+  }, []);
+
+
   const refreshHistory = useCallback(async () => {
     try {
       setHistory(await api.getHistory(HISTORY_LIMIT));
@@ -69,6 +81,21 @@ export default function App() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [refreshStatus, refreshHistory]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<{ locked: boolean }>("panel-lock-changed", () => {
+      void refreshStatus();
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    const poll = window.setInterval(() => void refreshStatus(), 3000);
+    return () => {
+      unlisten?.();
+      window.clearInterval(poll);
+    };
+  }, [refreshStatus]);
+
 
   // Backend events. Only request:start adopts a new active req_id.
   useEffect(() => {
@@ -187,12 +214,27 @@ export default function App() {
         </div>
       )}
       {appStatusError && <div className="error-text">Could not load app status: {appStatusError}</div>}
-      {appStatus?.panel_locked && (
-        <div className="muted small">Panel locked to main screen (⌥P to unlock)</div>
-      )}
+      <div
+        className={`lock-banner ${appStatus?.panel_locked ? "lock-banner-on" : "lock-banner-off"}`}
+      >
+        <span>
+          {appStatus?.panel_locked
+            ? "Locked to main screen — panel should stay on Space swipe"
+            : "Not pinned — 3-finger swipe may move the panel away"}
+        </span>
+        <button type="button" className="btn btn-secondary" onClick={() => void togglePanelLock()}>
+          {appStatus?.panel_locked ? "Unlock ⌥P" : "Pin main screen ⌥P"}
+        </button>
+      </div>
+
 
       {showKeyForm && <ApiKeyForm onSaved={onKeySaved} />}
-      {showPermission && <PermissionCard onChanged={() => void refreshStatus()} />}
+      {showPermission && (
+        <PermissionCard
+          onChanged={() => void refreshStatus()}
+          identity={appStatus?.screen_capture_identity}
+        />
+      )}
 
       <main className="main">
         {kind === "escalation" && !error && !answer && (

@@ -12,7 +12,9 @@ pub fn harden_window(window: &WebviewWindow) {
         let _ = window.set_title(" ");
         let _ = window.set_skip_taskbar(true);
         let app = window.app_handle();
-        if !crate::panel_lock::is_locked(&app) {
+        if !crate::panel_lock::is_locked(&app)
+            && !window.is_visible().unwrap_or(false)
+        {
             let _ = window.set_visible_on_all_workspaces(false);
         }
         std::env::set_var("SCREEN_ASSISTANT_EXCLUDE_APPLIED", "1");

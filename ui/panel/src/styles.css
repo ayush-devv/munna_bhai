@@ -351,3 +351,23 @@ form.row {
   opacity: 0.55;
   text-align: center;
 }
+
+.lock-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  margin: 0.5rem 0;
+  border-radius: 8px;
+  border: 1px solid #444;
+  font-size: 0.85rem;
+}
+.lock-banner-on {
+  border-color: #2d8a4e;
+  background: rgba(45, 138, 78, 0.15);
+}
+.lock-banner-off {
+  border-color: #c9a227;
+  background: rgba(201, 162, 39, 0.12);
+}

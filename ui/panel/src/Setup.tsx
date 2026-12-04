@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, errMsg } from "./api";
 
 export function ApiKeyForm({ onSaved }: { onSaved: () => void }) {
@@ -76,13 +76,28 @@ export function ApiKeyForm({ onSaved }: { onSaved: () => void }) {
   );
 }
 
-export function PermissionCard({ onChanged }: { onChanged: () => void }) {
+export function PermissionCard({
+  onChanged,
+  identity,
+}: {
+  onChanged: () => void;
+  identity?: string | null;
+}) {
   const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = window.setInterval(() => onChanged(), 2000);
+    return () => window.clearInterval(t);
+  }, [onChanged]);
 
   const request = async () => {
     try {
       const granted = await api.requestPermission();
-      setMsg(granted ? "Access granted." : "Access not granted yet.");
+      setMsg(
+        granted
+          ? "Access granted — if capture still fails, quit the app fully and start again."
+          : "Not granted yet — use Open Settings, enable the toggle, then quit and restart the app.",
+      );
       onChanged();
     } catch (e) {
       setMsg(errMsg(e));
@@ -91,14 +106,27 @@ export function PermissionCard({ onChanged }: { onChanged: () => void }) {
   const open = async () => {
     try {
       await api.openPermissionSettings();
+      setMsg("Enable Screen Assistant in the list, then quit this app and run ./scripts/dev.sh again.");
     } catch (e) {
       setMsg(errMsg(e));
     }
   };
 
+  const appLabel = identity?.includes(".app/")
+    ? "Screen Assistant"
+    : identity?.split("/").pop() ?? "Screen Assistant";
+
   return (
     <div className="card">
       <div className="card-title">Screen Recording permission needed</div>
+      <div className="muted small">
+        System Settings → Privacy &amp; Security → Screen Recording → enable <strong>{appLabel}</strong>.
+      </div>
+      {identity && (
+        <div className="muted small mono" style={{ wordBreak: "break-all" }}>
+          Running as: {identity}
+        </div>
+      )}
       <div className="row">
         <button type="button" className="btn" onClick={() => void request()}>
           Request access
@@ -107,7 +135,10 @@ export function PermissionCard({ onChanged }: { onChanged: () => void }) {
           Open Settings
         </button>
       </div>
-      <div className="muted small">macOS may require restarting the app after granting.</div>
+      <div className="muted small">
+        macOS usually needs a full quit after you toggle permission (not just closing the panel). Prefer{" "}
+        <code>./scripts/dev.sh</code> so the app runs as Screen Assistant.app.
+      </div>
       {msg && <div className="small">{msg}</div>}
     </div>
   );

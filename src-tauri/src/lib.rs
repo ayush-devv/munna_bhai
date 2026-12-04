@@ -61,6 +61,7 @@ pub fn run() {
             ipc::clear_api_key,
             ipc::request_permission,
             ipc::open_permission_settings,
+            ipc::toggle_panel_lock,
             ipc::dev_trigger,
         ])
         .setup(|app| {
@@ -72,6 +73,12 @@ pub fn run() {
             if let Some(panel) = app.get_webview_window(PANEL) {
                 lab_stealth::harden_window(&panel);
                 panel_pin::pin_panel_to_primary(&handle, &panel);
+                panel_presence::apply_sticky(&panel);
+                #[cfg(feature = "proctor-lab")]
+                if !panel_lock::is_locked(&handle) {
+                    panel_lock::toggle(&handle);
+                }
+                panel_presence::install_workspace_observers(&handle);
                 let h = handle.clone();
                 panel.on_window_event(move |event| {
                     use tauri::WindowEvent;
@@ -260,7 +267,10 @@ pub(crate) fn show_panel(app: &AppHandle) {
         panel_pin::pin_panel_to_primary(app, &w);
         panel_lock::enforce_if_locked(app, &w);
         let _ = w.show();
-        let _ = w.set_focus();
+        panel_presence::apply_sticky(&w);
+        if !panel_lock::is_locked(app) {
+            let _ = w.set_focus();
+        }
     }
 }
 
@@ -268,6 +278,7 @@ pub(crate) fn show_panel(app: &AppHandle) {
 pub fn ensure_panel(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(PANEL) {
         panel_pin::pin_panel_to_primary(app, &w);
+        panel_presence::apply_sticky(&w);
         panel_lock::enforce_if_locked(app, &w);
         return;
     }
@@ -280,6 +291,7 @@ pub fn ensure_panel(app: &AppHandle) {
         Ok(w) => {
             lab_stealth::harden_window(&w);
             panel_pin::pin_panel_to_primary(app, &w);
+            panel_presence::apply_sticky(&w);
             panel_lock::enforce_if_locked(app, &w);
         }
         Err(e) => warn!(%e, "could not recreate panel"),

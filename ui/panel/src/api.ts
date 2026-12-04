@@ -7,6 +7,8 @@ export type RequestKind = "capture" | "follow_up" | "escalation";
 export type DevMode = "a" | "s" | "v" | "r";
 
 export interface AppStatus {
+  screen_capture_identity?: string | null;
+  panel_locked?: boolean;
   config_error: string | null;
   config_path: string | null;
   has_api_key: boolean;
@@ -95,6 +97,7 @@ export function errMsg(e: unknown): string {
 
 export const api = {
   getAppStatus: () => invoke<AppStatus>("get_app_status"),
+  togglePanelLock: () => invoke<boolean>("toggle_panel_lock"),
   askFollowup: (text: string) => invoke<void>("ask_followup", { text }),
   feedback: (reqId: string, value: 1 | -1) =>
     invoke<void>("feedback", { reqId, value }),

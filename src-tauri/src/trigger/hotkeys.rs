@@ -64,13 +64,31 @@ fn debounced(action: HotkeyAction, now: Instant) -> bool {
     true
 }
 
+
+fn register_panel_lock_hotkey(app: &AppHandle) -> Result<(), String> {
+    let action = HotkeyAction::TogglePanelLock;
+    let shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyP);
+    app.global_shortcut()
+        .on_shortcut(shortcut, move |app, _s, event| {
+            if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
+                dispatch(app, action);
+            }
+        })
+        .map_err(|e| format!("⌥P panel lock: {e}"))
+}
+
 pub fn register(app: &AppHandle) -> Result<(), String> {
+    register_panel_lock_hotkey(app)?;
     #[cfg(feature = "proctor-lab")]
     if crate::ldb_guard::lockdown_active() {
+        warn!("capture hotkeys deferred (proctor/lockdown app); ⌥P panel lock still works");
         return Ok(());
     }
     let mut failed = Vec::new();
     for (code, action) in BINDINGS {
+        if matches!(action, HotkeyAction::TogglePanelLock) {
+            continue;
+        }
         let shortcut = Shortcut::new(Some(Modifiers::ALT), code);
         let r = app
             .global_shortcut()
@@ -93,7 +111,6 @@ pub fn register(app: &AppHandle) -> Result<(), String> {
         ))
     }
 }
-
 pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
     if matches!(action, HotkeyAction::TogglePanelLock) {
         crate::panel_lock::toggle(app);

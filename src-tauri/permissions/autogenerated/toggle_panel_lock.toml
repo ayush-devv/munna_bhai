@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-toggle-panel-lock"
+description = "Enables the toggle_panel_lock command without any pre-configured scope."
+commands.allow = ["toggle_panel_lock"]
+
+[[permission]]
+identifier = "deny-toggle-panel-lock"
+description = "Denies the toggle_panel_lock command without any pre-configured scope."
+commands.deny = ["toggle_panel_lock"]

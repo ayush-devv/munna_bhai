@@ -75,16 +75,23 @@ if ! vite_listening; then
 fi
 
 cd "$ROOT/src-tauri"
+cd "$ROOT/src-tauri"
 echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
 echo "proctor-lab: blank title, skip taskbar, share exclude, ldb hotkey defer"
+echo "Launch: cargo tauri dev (Screen Assistant.app — needed for macOS Screen Recording)"
 if [[ "${SCREEN_ASSISTANT_REAL_LOCAL_LAB:-}" == "1" ]]; then
   echo "LLM: real (Claude Code / API per pipeline.toml)"
 else
   echo "LLM: mock (no Anthropic egress); use --real-llm for real answers"
 fi
 
-CARGO_LAB=(--features proctor-lab)
+TAURI_SKIP='{"build":{"beforeDevCommand":"","beforeBuildCommand":""}}'
+export TAURI_CLI_NO_DEV_SERVER_WAIT=1
+TAURI_CMD=(tauri dev --features proctor-lab --no-dev-server-wait -c "$TAURI_SKIP")
 if $RELEASE; then
-  exec cargo run --release "${CARGO_LAB[@]}" --bin screen-assistant "${CARGO_EXTRA[@]}"
+  TAURI_CMD+=(--release)
 fi
-exec cargo run "${CARGO_LAB[@]}" --bin screen-assistant "${CARGO_EXTRA[@]}"
+if cargo tauri --version >/dev/null 2>&1; then
+  exec cargo "${TAURI_CMD[@]}" "${CARGO_EXTRA[@]}"
+fi
+exec npx --yes @tauri-apps/cli@2 "${TAURI_CMD[@]}" "${CARGO_EXTRA[@]}"

@@ -49,7 +49,8 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSError", "NSString"] }
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSError", "NSString", "NSNotification", "NSOperation", "block2"] }
 objc2-core-foundation = { version = "0.3", features = ["CFData"] }
 objc2-core-graphics = { version = "0.3", features = ["CGImage", "CGColorSpace", "CGDataProvider"] }
 objc2-vision = { version = "0.3", features = [
@@ -60,7 +61,7 @@ objc2-vision = { version = "0.3", features = [
   "VNTypes",
   "objc2-core-graphics",
 ] }
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder", "NSWorkspace"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
