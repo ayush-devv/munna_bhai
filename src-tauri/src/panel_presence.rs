@@ -6,18 +6,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::{ensure_panel, PANEL};
 
-pub fn should_stick_across_spaces(app: &AppHandle) -> bool {
-    crate::panel_lock::is_locked(app) || {
-        #[cfg(feature = "proctor-lab")]
-        {
-            false
-        }
-        #[cfg(not(feature = "proctor-lab"))]
-        {
-            true
-        }
-    }
-}
+const SPACE_REASSERT_MS: &[u64] = &[0, 100, 250, 500, 900, 1500, 2500];
 
 pub fn elevate_panel(window: &WebviewWindow) {
     #[cfg(target_os = "macos")]
@@ -26,6 +15,8 @@ pub fn elevate_panel(window: &WebviewWindow) {
 }
 
 pub fn apply_space_sticky(window: &WebviewWindow) {
+    // Tauri/tao toggles CanJoinAllSpaces; we also set full behavior on the NSWindow.
+    let _ = window.set_visible_on_all_workspaces(true);
     #[cfg(target_os = "macos")]
     macos::set_collection_behavior(window);
     let _ = window.set_visible_on_all_workspaces(true);
@@ -37,7 +28,7 @@ pub fn apply_sticky(window: &WebviewWindow) {
 }
 
 pub fn on_active_space_changed(app: &AppHandle) {
-    for delay_ms in [0u64, 150, 400, 900] {
+    for &delay_ms in SPACE_REASSERT_MS {
         schedule_space_refresh(app, delay_ms);
     }
 }
@@ -59,14 +50,15 @@ fn schedule_space_refresh(app: &AppHandle, delay_ms: u64) {
 }
 
 pub fn on_active_space_changed_on_main(app: &AppHandle) {
+    let locked = crate::panel_lock::is_locked(app);
     let Some(w) = app.get_webview_window(PANEL) else {
         return;
     };
-    if !w.is_visible().unwrap_or(false) {
+    if !locked && !w.is_visible().unwrap_or(false) {
         return;
     }
     apply_sticky(&w);
-    if crate::panel_lock::is_locked(app) {
+    if locked {
         crate::panel_pin::pin_geometry(app, &w);
     }
     let _ = w.show();
@@ -83,6 +75,10 @@ pub fn bring_panel_forward_if_visible(app: &AppHandle) {
     let outer = app.clone();
     let inner = outer.clone();
     let _ = outer.run_on_main_thread(move || {
+        if crate::panel_lock::is_locked(&inner) {
+            on_active_space_changed_on_main(&inner);
+            return;
+        }
         let Some(w) = inner.get_webview_window(PANEL) else {
             return;
         };
@@ -91,9 +87,6 @@ pub fn bring_panel_forward_if_visible(app: &AppHandle) {
         }
         elevate_panel(&w);
         apply_space_sticky(&w);
-        if crate::panel_lock::is_locked(&inner) {
-            crate::panel_pin::pin_geometry(&inner, &w);
-        }
         #[cfg(target_os = "macos")]
         macos::order_front(&w);
     });
@@ -102,6 +95,8 @@ pub fn bring_panel_forward_if_visible(app: &AppHandle) {
 #[cfg(feature = "proctor-lab")]
 pub fn restore_lab_stealth(window: &WebviewWindow) {
     let _ = window.set_visible_on_all_workspaces(false);
+    #[cfg(target_os = "macos")]
+    macos::clear_join_all_spaces(window);
 }
 
 #[cfg(target_os = "macos")]
@@ -119,13 +114,40 @@ mod macos {
 
     use block2::RcBlock;
     use objc2_app_kit::{
-        NSWindow, NSWindowCollectionBehavior, NSPopUpMenuWindowLevel, NSWorkspace,
+        NSWindow, NSWindowCollectionBehavior, NSPopUpMenuWindowLevel,
         NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
     };
     use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
-    use tauri::{AppHandle, WebviewWindow};
+    use tauri::WebviewWindow;
 
     static INSTALL: Once = Once::new();
+
+    /// Replace collection behavior entirely — merging leaves Managed/MoveToActiveSpace and the window still slides with Spaces.
+    fn sticky_behavior() -> NSWindowCollectionBehavior {
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+    }
+
+    pub fn set_collection_behavior(window: &WebviewWindow) {
+        if let Ok(ptr) = window.ns_window() {
+            if !ptr.is_null() {
+                let ns: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
+                ns.setCollectionBehavior(sticky_behavior());
+                ns.setHidesOnDeactivate(false);
+            }
+        }
+    }
+
+    pub fn clear_join_all_spaces(window: &WebviewWindow) {
+        if let Ok(ptr) = window.ns_window() {
+            if !ptr.is_null() {
+                let ns: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
+                let mut b = ns.collectionBehavior();
+                b.remove(NSWindowCollectionBehavior::CanJoinAllSpaces);
+                ns.setCollectionBehavior(b);
+            }
+        }
+    }
 
     pub fn elevate_above_apps(window: &WebviewWindow) {
         if let Ok(ptr) = window.ns_window() {
@@ -133,24 +155,7 @@ mod macos {
                 let ns: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
                 ns.setLevel(NSPopUpMenuWindowLevel);
                 ns.setHidesOnDeactivate(false);
-                let mut behavior = ns.collectionBehavior();
-                behavior.insert(NSWindowCollectionBehavior::CanJoinAllSpaces);
-                behavior.insert(NSWindowCollectionBehavior::FullScreenAuxiliary);
-                behavior.remove(NSWindowCollectionBehavior::MoveToActiveSpace);
-                ns.setCollectionBehavior(behavior);
-            }
-        }
-    }
-
-    pub fn set_collection_behavior(window: &WebviewWindow) {
-        if let Ok(ptr) = window.ns_window() {
-            if !ptr.is_null() {
-                let ns: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
-                let mut behavior = ns.collectionBehavior();
-                behavior.insert(NSWindowCollectionBehavior::CanJoinAllSpaces);
-                behavior.insert(NSWindowCollectionBehavior::FullScreenAuxiliary);
-                behavior.remove(NSWindowCollectionBehavior::MoveToActiveSpace);
-                ns.setCollectionBehavior(behavior);
+                ns.setCollectionBehavior(sticky_behavior());
             }
         }
     }
@@ -173,35 +178,35 @@ mod macos {
         }
     }
 
-    pub fn install_observers(app: &AppHandle) {
+    pub fn install_observers(app: &tauri::AppHandle) {
         INSTALL.call_once(|| {
             let space_app = app.clone();
             let space_block = RcBlock::new(move |_n: NonNull<NSNotification>| {
                 crate::panel_presence::on_active_space_changed(&space_app);
             });
             unsafe {
-                subscribe(NSWorkspaceActiveSpaceDidChangeNotification, space_block);
+                // object: nil — space changes are not always delivered per-workspace instance
+                subscribe_global(NSWorkspaceActiveSpaceDidChangeNotification, space_block);
             }
             let act_app = app.clone();
             let act_block = RcBlock::new(move |_n: NonNull<NSNotification>| {
                 crate::panel_presence::bring_panel_forward_if_visible(&act_app);
             });
             unsafe {
-                subscribe(NSWorkspaceDidActivateApplicationNotification, act_block);
+                subscribe_global(NSWorkspaceDidActivateApplicationNotification, act_block);
             }
         });
     }
 
-    fn subscribe(
+    fn subscribe_global(
         name: &'static objc2_foundation::NSNotificationName,
         block: RcBlock<dyn Fn(NonNull<NSNotification>)>,
     ) {
         let center = NSNotificationCenter::defaultCenter();
-        let workspace = NSWorkspace::sharedWorkspace();
         unsafe {
             let _observer = center.addObserverForName_object_queue_usingBlock(
                 Some(name),
-                Some(workspace.as_ref()),
+                None,
                 Some(&NSOperationQueue::mainQueue()),
                 &block,
             );

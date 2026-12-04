@@ -31,7 +31,7 @@ fn start_watchdog_if_needed(app: &AppHandle) {
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(800));
+        let mut tick = tokio::time::interval(Duration::from_millis(200));
         loop {
             tick.tick().await;
             if !is_locked(&handle) {

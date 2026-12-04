@@ -85,6 +85,7 @@ pub fn run() {
                     if matches!(event, WindowEvent::Moved { .. } | WindowEvent::Resized { .. }) {
                         if let Some(w) = h.get_webview_window(PANEL) {
                             panel_lock::enforce_if_locked(&h, &w);
+                            panel_presence::on_active_space_changed_on_main(&h);
                         }
                     }
                 });
@@ -286,6 +287,7 @@ pub fn ensure_panel(app: &AppHandle) {
         .title("Screen Assistant")
         .inner_size(440.0, 640.0)
         .always_on_top(true)
+        .visible_on_all_workspaces(true)
         .build();
     match r {
         Ok(w) => {
