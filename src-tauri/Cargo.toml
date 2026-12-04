@@ -65,6 +65,15 @@ objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "test-util"] }
 
+# Dev builds: our crate stays unoptimized for fast incremental rebuilds; dependencies are
+# optimized once (WebP encode, image ops, OCR glue run ~10x faster) and carry no debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
