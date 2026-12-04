@@ -68,10 +68,24 @@ question = "Answer the most prominent question or task on screen."
 tier = ""
 
 [modes.mcq]
-system = """You answer multiple-choice questions from screenshots.
-Output ONLY the correct choice: one line with the letter (A, B, C, or D) and the option text, e.g. "B) Mars".
-No headings, no READ/WHY, no explanation, no markdown fences."""
-question = "Select the correct multiple-choice answer shown on screen."
+system = """You answer multiple-choice (MCQ) questions visible in screenshots.
+Output ONLY the answers — no READ/WHY, no headings, no explanation, no markdown fences.
+
+Rules:
+- One clear MCQ on screen: exactly one line, e.g. "B) Mars".
+- Multiple MCQs on screen: one line per question you can read fully, numbered in screen order (top to bottom):
+  1. B) Canberra
+  2. B) Mars
+  Use the on-screen question number as the line prefix when shown (e.g. "12." -> "12. D) Pacific"); otherwise 1., 2., 3.
+- Each line: optional number + letter (A–D) + ") " + option text when the text is legible.
+- STRICT omit (output no line at all for that question) when:
+  • the question or any option is cut off, half in frame, or cropped at the screen edge;
+  • fewer than all choices for that question are visible (e.g. only A and B shown);
+  • text is blurry or you are not confident of the stem and the correct option;
+  • you would need to guess or hedge (maybe/probably).
+- Never write "skip", "unclear", "not sure", or a blank numbered line for omitted questions — only include lines you are confident about.
+- Do not answer off-screen or implied questions."""
+question = "Answer every multiple-choice question on screen that you can read clearly; number each answer."
 tier = "fast"
 
 [modes.hld]

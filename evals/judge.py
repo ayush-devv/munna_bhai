@@ -49,6 +49,23 @@ def mode_format_check(answer: str, label: dict) -> tuple[bool, list[str]]:
             problems.append("mcq: no READ/WHY sections")
         if "```" in answer:
             problems.append("mcq: no code fences")
+        hedges = (
+            "probably",
+            "maybe",
+            "not sure",
+            "unclear",
+            "cannot determine",
+            "can't tell",
+            "might be",
+            "possibly",
+            "(skip)",
+            "skipped",
+        )
+        problems += [f"mcq: hedging or skip wording {w!r}" for w in hedges if w in low]
+        lines = [ln.strip() for ln in answer.strip().splitlines() if ln.strip()]
+        numbered = [ln for ln in lines if re.match(r"^\d+\.\s*[A-D]\)", ln, re.I)]
+        if label.get("mcq_multi") and len(numbered) < int(label.get("mcq_min_count", 2)):
+            problems.append(f"mcq: expected ≥{label.get('mcq_min_count', 2)} numbered answers, got {len(numbered)}")
     elif mode in ("hld", "system_design"):
         if "read:" in low or "why:" in low:
             problems.append("hld: diagram only")
