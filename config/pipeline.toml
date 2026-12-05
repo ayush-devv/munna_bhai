@@ -14,7 +14,7 @@ base_url = "https://api.anthropic.com"   # host-locked in code; anything else fa
 max_tokens = 1024
 
 [tier.fast]
-model = "claude-haiku-5-5"
+model = "claude-sonnet-5-5"
 
 [tier.balanced]
 model = "claude-sonnet-5-5"
