@@ -53,6 +53,7 @@ pub fn run() {
             capturer: capture::capturer(),
             cfg: OnceLock::new(),
             panel_locked: Mutex::new(false),
+            ui: Mutex::new(Default::default()),
         })
         .invoke_handler(tauri::generate_handler![
             ipc::get_app_status,
@@ -294,18 +295,19 @@ pub(crate) fn show_panel(app: &AppHandle) {
     {
         use tauri_nspanel::ManagerExt;
         panel_nspanel::reassert_with_mode(app, "show");
-        if panel_lock::is_locked(app) {
-            if let Ok(hud) = app.get_webview_panel(PANEL_HUD) {
-                if hud.is_visible() {
-                    hud.show();
-                    panel_nspanel::reassert_with_mode(app, "show");
-                    return;
-                }
-            }
-            if let Ok(panel) = app.get_webview_panel(PANEL) {
-                panel.show();
+        // Always show the real NSPanel (locked or not). WebviewWindow::show() does not
+        // reliably order a nonactivating NSPanel back to front after a stealth-mode hide
+        // (⌥M/⌥H/⌥L/⌥D), so without this the panel appears to vanish for good.
+        if let Ok(hud) = app.get_webview_panel(PANEL_HUD) {
+            if hud.is_visible() {
+                hud.show();
                 panel_nspanel::reassert_with_mode(app, "show");
+                return;
             }
+        }
+        if let Ok(panel) = app.get_webview_panel(PANEL) {
+            panel.show();
+            panel_nspanel::reassert_with_mode(app, "show");
             return;
         }
     }

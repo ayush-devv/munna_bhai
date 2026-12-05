@@ -6,6 +6,22 @@ export type Status = "Idle" | "Capturing" | "Thinking" | "Escalating";
 export type RequestKind = "capture" | "follow_up" | "escalation";
 export type DevMode = "a" | "s" | "v" | "r";
 
+export interface UiSnapshot {
+  seq: number;
+  req_id: string | null;
+  kind: RequestKind | null;
+  question: string | null;
+  status: Status | null;
+  model: string;
+  cached: boolean;
+  answer: string;
+  done: boolean;
+  ttft_ms: number | null;
+  total_ms: number | null;
+  error: { kind: string; message: string; retryable: boolean } | null;
+  notice: string | null;
+}
+
 export interface AppStatus {
   screen_capture_identity?: string | null;
   panel_locked?: boolean;
@@ -15,6 +31,7 @@ export interface AppStatus {
   key_source: string | null;
   permission: Permission;
   debug: boolean;
+  ui?: UiSnapshot;
 }
 
 export interface HistoryItem {

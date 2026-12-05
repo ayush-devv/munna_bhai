@@ -67,7 +67,20 @@ fn debounced(action: HotkeyAction, now: Instant) -> bool {
     true
 }
 
-
+/// Dispatch a hotkey on the macOS main thread.
+///
+/// The shortcut callback fires on a background thread. The capture path calls
+/// `cursor_display` (NSScreen / cursor queries) and panel show/hide; once the panel is an
+/// all-Spaces NSPanel these windowing calls deadlock off the main thread, so `dispatch` would
+/// hang before it ever sent the `OrchMsg` — the assistant showed no action. Hopping to the
+/// main thread first keeps every AppKit call on the thread AppKit requires. `dispatch` only
+/// sends a message and toggles window visibility, so it returns to the event loop immediately.
+fn run_on_main(app: &AppHandle, action: HotkeyAction) {
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || dispatch(&handle, action)) {
+        warn!(?action, %e, "could not dispatch hotkey on main thread");
+    }
+}
 
 fn bind_capture_shortcut(
     app: &AppHandle,
@@ -79,10 +92,7 @@ fn bind_capture_shortcut(
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _s, event| {
             if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    dispatch(&app, action);
-                });
+                run_on_main(app, action);
             }
         })
         .map_err(|e| format!("{action:?} {mods:?}: {e}"))
@@ -95,10 +105,7 @@ fn register_show_panel_hotkey(app: &AppHandle) -> Result<(), String> {
         app.global_shortcut()
             .on_shortcut(shortcut, move |app, _s, event| {
                 if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        dispatch(&app, action);
-                    });
+                    run_on_main(app, action);
                 }
             })
             .map_err(|e| format!("show panel {mods:?}: {e}"))?;
@@ -113,10 +120,7 @@ fn register_panel_lock_hotkey(app: &AppHandle) -> Result<(), String> {
         app.global_shortcut()
             .on_shortcut(shortcut, move |app, _s, event| {
                 if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        dispatch(&app, action);
-                    });
+                    run_on_main(app, action);
                 }
             })
             .map_err(|e| format!("panel lock {mods:?}: {e}"))?;
@@ -244,19 +248,17 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
             return;
         }
     };
-    let stealth = action.stealth_capture();
-    if stealth {
-        crate::hide_panel(app);
-    }
+    // Note: stealth modes (MCQ/HLD/LLD/DSA) used to hide the panel during capture, but the
+    // panel is already excluded from screen capture (NSWindowSharingType::None), so hiding is
+    // redundant — and with a multi-second capture + LLM call it made the panel appear to
+    // "crash"/vanish. Keep it visible so the user sees progress and the answer.
     if let Err(e) = state.send(msg) {
         warn!(%e, "hotkey ignored");
     }
-    if !stealth {
-        crate::ensure_panel(app);
-        #[cfg(target_os = "macos")]
-        if crate::panel_lock::is_locked(app) {
-            crate::panel_nspanel::reassert_with_mode(app, "hotkey");
-        }
+    crate::ensure_panel(app);
+    #[cfg(target_os = "macos")]
+    if crate::panel_lock::is_locked(app) {
+        crate::panel_nspanel::reassert_with_mode(app, "hotkey");
     }
 }
 

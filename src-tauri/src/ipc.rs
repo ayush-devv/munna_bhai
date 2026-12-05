@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
 use crate::capture::{CaptureTarget, CssRect, DisplayRef, PermissionState};
@@ -85,6 +85,84 @@ impl UiEvent {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct UiError {
+    pub kind: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
+/// A pollable snapshot of the panel's state. The tauri-nspanel webview does not receive
+/// backend-pushed events, so the panel polls this via `get_app_status` (invoke, which works)
+/// and renders from it. `seq` bumps on every change so the UI can skip no-op polls.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UiSnapshot {
+    pub seq: u64,
+    pub req_id: Option<String>,
+    pub kind: Option<RequestKind>,
+    pub question: Option<String>,
+    pub status: Option<StatusUi>,
+    pub model: String,
+    pub cached: bool,
+    pub answer: String,
+    pub done: bool,
+    pub ttft_ms: Option<u64>,
+    pub total_ms: Option<u64>,
+    pub error: Option<UiError>,
+    pub notice: Option<String>,
+}
+
+impl UiSnapshot {
+    fn apply(&mut self, ev: &UiEvent) {
+        match ev {
+            UiEvent::Status { status } => self.status = Some(*status),
+            UiEvent::RequestStart {
+                req_id,
+                kind,
+                question,
+            } => {
+                *self = UiSnapshot {
+                    seq: self.seq,
+                    req_id: Some(req_id.to_string()),
+                    kind: Some(*kind),
+                    question: (!question.is_empty()).then(|| question.clone()),
+                    ..Default::default()
+                };
+            }
+            UiEvent::AnswerStart { model, cached, .. } => {
+                self.model = model.clone();
+                self.cached = *cached;
+            }
+            UiEvent::AnswerDelta { text, .. } => self.answer.push_str(text),
+            UiEvent::AnswerDone {
+                ttft_ms,
+                total_ms,
+                cached,
+                ..
+            } => {
+                self.done = true;
+                self.ttft_ms = Some(*ttft_ms);
+                self.total_ms = Some(*total_ms);
+                self.cached = *cached;
+            }
+            UiEvent::AnswerError {
+                kind,
+                message,
+                retryable,
+                ..
+            } => {
+                self.error = Some(UiError {
+                    kind: kind.clone(),
+                    message: message.clone(),
+                    retryable: *retryable,
+                });
+            }
+            UiEvent::Notice { message, .. } => self.notice = Some(message.clone()),
+        }
+        self.seq += 1;
+    }
+}
+
 pub trait UiSink: Send + Sync {
     fn emit(&self, ev: UiEvent);
 }
@@ -95,10 +173,21 @@ pub struct TauriSink(pub AppHandle);
 impl UiSink for TauriSink {
     fn emit(&self, ev: UiEvent) {
         if matches!(ev, UiEvent::AnswerStart { .. }) {
-            crate::show_panel(&self.0);
+            // show_panel does NSPanel work, which deadlocks off the macOS main thread. This
+            // runs on the orchestrator's tokio thread, so marshal it to the main thread (the
+            // call is queued and returns immediately, so the actor keeps streaming).
+            let app = self.0.clone();
+            let _ = self.0.run_on_main_thread(move || crate::show_panel(&app));
         }
-        let label = crate::panel_ui_label(&self.0);
-        let _ = self.0.emit_to(label, ev.name(), &ev);
+        // Update the pollable snapshot: the nspanel webview does not receive pushed events,
+        // so the panel reads state via get_app_status instead.
+        if let Some(state) = self.0.try_state::<AppState>() {
+            if let Ok(mut ui) = state.ui.lock() {
+                ui.apply(&ev);
+            }
+        }
+        // Also emit (harmless; works for normal webviews / selector).
+        let _ = self.0.emit(ev.name(), &ev);
     }
 }
 
@@ -142,6 +231,8 @@ pub struct AppState {
     pub cfg: OnceLock<Arc<crate::config::PipelineConfig>>,
     /// When true, panel stays on the primary monitor; stealth capture will not hide it.
     pub panel_locked: Mutex<bool>,
+    /// Pollable UI state (the nspanel webview can't receive pushed events; see `UiSnapshot`).
+    pub ui: Mutex<UiSnapshot>,
 }
 
 impl AppState {
@@ -165,16 +256,19 @@ pub struct AppStatus {
     pub panel_locked: bool,
     pub debug: bool,
     pub screen_capture_identity: Option<String>,
+    pub ui: UiSnapshot,
 }
 
 #[tauri::command]
 pub fn get_app_status(state: State<'_, AppState>) -> AppStatus {
+    let ui = state.ui.lock().map(|u| u.clone()).unwrap_or_default();
     AppStatus {
         startup: state.startup.lock().map(|s| s.clone()).unwrap_or_default(),
         permission: state.capturer.check_permission(),
         panel_locked: state.panel_locked.lock().map(|g| *g).unwrap_or(false),
         debug: cfg!(debug_assertions),
         screen_capture_identity: std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned()),
+        ui,
     }
 }
 

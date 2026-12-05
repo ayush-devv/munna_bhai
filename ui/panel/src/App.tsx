@@ -152,6 +152,61 @@ export default function App() {
     });
   }, [refreshHistory, refreshStatus]);
 
+  // The nspanel webview does not receive backend-pushed events, so poll the UI snapshot
+  // (via get_app_status, which works over invoke) and drive the panel state from it.
+  const lastUiSeq = useRef(-1);
+  useEffect(() => {
+    let alive = true;
+    const apply = (s: AppStatus) => {
+      if (!alive) return;
+      setAppStatus(s);
+      setAppStatusError(null);
+      const ui = s.ui;
+      if (!ui || ui.seq === lastUiSeq.current) return;
+      lastUiSeq.current = ui.seq;
+      if (ui.req_id !== activeReqId.current) {
+        activeReqId.current = ui.req_id;
+        setFeedback("none");
+        setActionError(null);
+      }
+      setReqId(ui.req_id);
+      setKind(ui.kind);
+      setQuestion(ui.question);
+      setAnswer(ui.answer);
+      setModel(ui.model);
+      setCached(ui.cached);
+      setDone(ui.done);
+      setTtftMs(ui.ttft_ms);
+      setTotalMs(ui.total_ms);
+      setError(
+        ui.error
+          ? {
+              req_id: ui.req_id ?? "",
+              kind: ui.error.kind,
+              message: ui.error.message,
+              retryable: ui.error.retryable,
+            }
+          : null,
+      );
+      setNotice(ui.notice);
+      if (ui.status) setStatus(ui.status);
+    };
+    const poll = async () => {
+      try {
+        const s = await api.getAppStatus();
+        apply(s);
+      } catch (e) {
+        if (alive) setAppStatusError(errMsg(e));
+      }
+    };
+    void poll();
+    const id = window.setInterval(poll, 250);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
   const sendFeedback = async (value: 1 | -1) => {
     const id = activeReqId.current;
     if (!id || !done || feedback !== "none") return;
