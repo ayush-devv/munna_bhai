@@ -14,6 +14,7 @@ body {
 }
 
 .app {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 100vh;
@@ -273,6 +274,16 @@ form.row {
   gap: 4px;
 }
 
+/* Compact follow-up: smaller than the setup inputs. */
+.followup input[type="text"] {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.followup .btn {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
 /* History */
 .history {
   display: flex;
@@ -346,28 +357,31 @@ form.row {
   font-size: 12px;
 }
 
-.hotkeys {
-  font-size: 11px;
-  opacity: 0.55;
-  text-align: center;
-}
 
-.lock-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.6rem 0.75rem;
-  margin: 0.5rem 0;
-  border-radius: 8px;
-  border: 1px solid #444;
-  font-size: 0.85rem;
+/* Pin indicator: a single small dot in the top-right corner. Click or ⌥P toggles it. */
+.pin-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 10;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #555;
+  background: #777;
+  cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
-.lock-banner-on {
-  border-color: #2d8a4e;
-  background: rgba(45, 138, 78, 0.15);
+.pin-dot:hover {
+  transform: scale(1.2);
 }
-.lock-banner-off {
-  border-color: #c9a227;
-  background: rgba(201, 162, 39, 0.12);
+.pin-dot-on {
+  background: #2d8a4e;
+  border-color: #3fbf6f;
+  box-shadow: 0 0 6px rgba(63, 191, 111, 0.7);
+}
+.pin-dot-off {
+  background: #c9a227;
+  border-color: #e0b84a;
 }

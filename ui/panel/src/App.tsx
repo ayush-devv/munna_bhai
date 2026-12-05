@@ -6,7 +6,6 @@ import {
   subscribe,
   type AnswerErrorEvent,
   type AppStatus,
-  type DevMode,
   type HistoryItem,
   type RequestKind,
   type Status,
@@ -229,14 +228,6 @@ export default function App() {
     }
   };
 
-  const devTrigger = async (mode: DevMode) => {
-    try {
-      await api.devTrigger(mode);
-    } catch (e) {
-      setActionError(errMsg(e));
-    }
-  };
-
   const showKeyForm =
     (appStatus != null && !appStatus.has_api_key) ||
     error?.kind === "config" ||
@@ -269,18 +260,17 @@ export default function App() {
         </div>
       )}
       {appStatusError && <div className="error-text">Could not load app status: {appStatusError}</div>}
-      <div
-        className={`lock-banner ${appStatus?.panel_locked ? "lock-banner-on" : "lock-banner-off"}`}
-      >
-        <span>
-          {appStatus?.panel_locked
-            ? "Locked to main screen — panel should stay on Space swipe"
-            : "Not pinned — 3-finger swipe may move the panel away"}
-        </span>
-        <button type="button" className="btn btn-secondary" onClick={() => void togglePanelLock()}>
-          {appStatus?.panel_locked ? "Unlock ⌥P" : "Pin main screen ⌥P"}
-        </button>
-      </div>
+      <button
+        type="button"
+        className={`pin-dot ${appStatus?.panel_locked ? "pin-dot-on" : "pin-dot-off"}`}
+        onClick={() => void togglePanelLock()}
+        aria-label={appStatus?.panel_locked ? "Unpin panel (⌥P)" : "Pin panel to main screen (⌥P)"}
+        title={
+          appStatus?.panel_locked
+            ? "Pinned to main screen — click or ⌥P to unpin"
+            : "Not pinned — click or ⌥P to pin to main screen"
+        }
+      />
 
 
       {showKeyForm && <ApiKeyForm onSaved={onKeySaved} />}
@@ -345,21 +335,6 @@ export default function App() {
       <FollowUpBox />
 
       <History items={history} error={historyError} />
-
-      {appStatus?.debug && (
-        <div className="dev row">
-          <span className="muted small">dev:</span>
-          {(["a", "s", "v", "r"] as DevMode[]).map((m) => (
-            <button key={m} type="button" className="btn-small" onClick={() => void devTrigger(m)}>
-              {m.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      )}
-
-      <footer className="hotkeys">
-        ⌥P lock panel · ⌥M MCQ · ⌥H HLD · ⌥L LLD · ⌥D DSA · ⌥B display · ⌥A window · ⌥V verify · ⌥R region
-      </footer>
     </div>
   );
 }
