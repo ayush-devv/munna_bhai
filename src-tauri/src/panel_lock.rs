@@ -74,33 +74,81 @@ pub fn toggle(app: &AppHandle) -> bool {
         *g = !*g;
         *g
     };
-    let _ = app.emit_to(
-        "panel",
-        "panel-lock-changed",
-        PanelLockChanged { locked },
-    );
+    let label = crate::panel_ui_label(app);
+    let _ = app.emit_to(label, "panel-lock-changed", PanelLockChanged { locked });
+    if label != crate::PANEL {
+        let _ = app.emit_to(crate::PANEL, "panel-lock-changed", PanelLockChanged { locked });
+    }
     let outer = app.clone();
     let inner = outer.clone();
     let _ = outer.run_on_main_thread(move || {
         apply_lock_ui(&inner, locked);
+        if locked {
+            #[cfg(target_os = "macos")]
+            {
+                use objc2_app_kit::NSWorkspace;
+                if let Some(running) = NSWorkspace::sharedWorkspace().frontmostApplication() {
+                    crate::panel_nspanel::note_workspace_activated_app(running.processIdentifier());
+                }
+                crate::panel_nspanel::reassert_with_mode(&inner, "app_activated");
+            }
+        }
     });
     tracing::info!(locked, "panel lock toggled");
     locked
+}
+
+
+#[cfg(target_os = "macos")]
+fn apply_lock_presence(app: &AppHandle, w: &WebviewWindow) {
+    use tauri_nspanel::ManagerExt;
+    if app.get_webview_panel(crate::PANEL).is_ok() {
+        // NSPanel configured in setup; touching NSWindow masks here aborts the process.
+        return;
+    }
+    crate::panel_presence::apply_sticky(w);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apply_lock_presence(_app: &AppHandle, w: &WebviewWindow) {
+    crate::panel_presence::apply_sticky(w);
 }
 
 fn apply_lock_ui(app: &AppHandle, locked: bool) {
     ensure_panel(app);
     if let Some(w) = app.get_webview_window(PANEL) {
         if locked {
-            crate::panel_presence::apply_sticky(&w);
+            apply_lock_presence(app, &w);
             start_watchdog_if_needed(app);
         } else {
             #[cfg(feature = "proctor-lab")]
             crate::panel_presence::restore_lab_stealth(&w);
         }
-        crate::panel_pin::pin_panel_to_primary(app, &w);
-        let _ = w.show();
-        crate::panel_presence::elevate_panel(&w);
+        #[cfg(target_os = "macos")]
+        let skip_pin_when_nspanel = {
+            use tauri_nspanel::ManagerExt;
+            app.get_webview_panel(crate::PANEL).is_ok()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let skip_pin_when_nspanel = false;
+        if !skip_pin_when_nspanel {
+            crate::panel_pin::pin_panel_to_primary(app, &w);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use tauri_nspanel::ManagerExt;
+            if let Ok(panel) = app.get_webview_panel(crate::PANEL) {
+                panel.show();
+            } else {
+                let _ = w.show();
+                crate::panel_presence::elevate_panel(&w);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = w.show();
+            crate::panel_presence::elevate_panel(&w);
+        }
         if !locked {
             let _ = w.set_focus();
         }
@@ -109,7 +157,7 @@ fn apply_lock_ui(app: &AppHandle, locked: bool) {
 
 pub fn enforce_if_locked(app: &AppHandle, window: &WebviewWindow) {
     if is_locked(app) {
-        crate::panel_presence::apply_sticky(window);
+        apply_lock_presence(app, window);
         crate::panel_pin::pin_panel_to_primary(app, window);
     }
 }

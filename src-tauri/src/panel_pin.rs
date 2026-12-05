@@ -16,9 +16,18 @@ pub fn pin_position(
 }
 
 pub fn pin_panel_to_primary(app: &AppHandle, window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri_nspanel::ManagerExt;
+        if let Ok(panel) = app.get_webview_panel(crate::PANEL) {
+            if let Some(w) = panel.to_window() {
+                pin_geometry(app, &w);
+            }
+            return;
+        }
+    }
     pin_geometry(app, window);
     crate::panel_presence::elevate_panel(window);
-    
     crate::panel_presence::apply_space_sticky(window);
 }
 

@@ -15,6 +15,9 @@ mod ldb_guard;
 mod dev_ui;
 mod panel_pin;
 mod panel_lock;
+pub mod macos_policy;
+#[cfg(target_os = "macos")]
+mod panel_nspanel;
 mod panel_presence;
 pub mod assist_mode;
 
@@ -33,12 +36,14 @@ use crate::orchestrator::Deps;
 use crate::store::cache::AnswerCache;
 
 pub const PANEL: &str = "panel";
+pub const PANEL_HUD: &str = "panel-hud";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     telemetry::init();
 
     tauri::Builder::default()
+        .plugin(tauri_nspanel::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState {
             orch: OnceLock::new(),
@@ -66,19 +71,32 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            macos_policy::reinforce_from_tauri(&handle);
             lab_stealth::mark_startup_lab_mode();
             dev_ui::sync_panel_to_vite(&handle);
             start(&handle);
             build_tray(&handle)?;
+            match trigger::hotkeys::register(&handle) {
+                Ok(()) => tracing::info!("hotkeys: registration finished OK"),
+                Err(e) => tracing::warn!(%e, "hotkeys: registration failed"),
+            }
+            #[cfg(target_os = "macos")]
+            {
+                panel_nspanel::bootstrap_from_scratch(&handle);
+            }
+            #[cfg(not(target_os = "macos"))]
             if let Some(panel) = app.get_webview_window(PANEL) {
                 lab_stealth::harden_window(&panel);
                 panel_pin::pin_panel_to_primary(&handle, &panel);
                 panel_presence::apply_sticky(&panel);
-                #[cfg(feature = "proctor-lab")]
-                if !panel_lock::is_locked(&handle) {
-                    panel_lock::toggle(&handle);
-                }
-                panel_presence::install_workspace_observers(&handle);
+            }
+            #[cfg(feature = "proctor-lab")]
+            if !panel_lock::is_locked(&handle) {
+                panel_lock::toggle(&handle);
+            }
+            panel_presence::install_workspace_observers(&handle);
+            panel_presence::start_stack_maintainer(&handle);
+            if let Some(panel) = app.get_webview_window(PANEL) {
                 let h = handle.clone();
                 panel.on_window_event(move |event| {
                     use tauri::WindowEvent;
@@ -89,9 +107,6 @@ pub fn run() {
                         }
                     }
                 });
-            }
-            if let Err(e) = trigger::hotkeys::register(&handle) {
-                warn!(%e, "hotkeys");
             }
             Ok(())
         })
@@ -222,7 +237,7 @@ fn build_backend(cfg: &config::PipelineConfig) -> (Option<Arc<dyn LlmBackend>>, 
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Show panel", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Show panel (⌥O)", true, None::<&str>)?;
     let region = MenuItem::with_id(app, "region", "Select region (⌥R)", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &region, &quit])?;
@@ -253,6 +268,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+
+#[cfg(target_os = "macos")]
+pub fn panel_ui_label(app: &AppHandle) -> &'static str {
+    panel_nspanel::panel_ui_label(app)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn panel_ui_label(_app: &AppHandle) -> &'static str {
+    PANEL
+}
+
 pub fn hide_panel(app: &AppHandle) {
     if panel_lock::is_locked(app) {
         return;
@@ -264,6 +290,25 @@ pub fn hide_panel(app: &AppHandle) {
 
 pub(crate) fn show_panel(app: &AppHandle) {
     ensure_panel(app);
+    #[cfg(target_os = "macos")]
+    {
+        use tauri_nspanel::ManagerExt;
+        panel_nspanel::reassert_with_mode(app, "show");
+        if panel_lock::is_locked(app) {
+            if let Ok(hud) = app.get_webview_panel(PANEL_HUD) {
+                if hud.is_visible() {
+                    hud.show();
+                    panel_nspanel::reassert_with_mode(app, "show");
+                    return;
+                }
+            }
+            if let Ok(panel) = app.get_webview_panel(PANEL) {
+                panel.show();
+                panel_nspanel::reassert_with_mode(app, "show");
+            }
+            return;
+        }
+    }
     if let Some(w) = app.get_webview_window(PANEL) {
         panel_pin::pin_panel_to_primary(app, &w);
         panel_lock::enforce_if_locked(app, &w);
@@ -277,21 +322,35 @@ pub(crate) fn show_panel(app: &AppHandle) {
 
 /// Recreates the panel if it was closed or crashed.
 pub fn ensure_panel(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        panel_nspanel::ensure_nspanel(app);
+        if let Ok(p) = tauri_nspanel::ManagerExt::get_webview_panel(app, PANEL) {
+            if let Some(w) = p.to_window() {
+                panel_pin::pin_panel_to_primary(app, &w);
+                panel_lock::enforce_if_locked(app, &w);
+            }
+            return;
+        }
+    }
     if let Some(w) = app.get_webview_window(PANEL) {
         panel_pin::pin_panel_to_primary(app, &w);
         panel_presence::apply_sticky(&w);
         panel_lock::enforce_if_locked(app, &w);
         return;
     }
+    let locked = panel_lock::is_locked(app);
     let r = WebviewWindowBuilder::new(app, PANEL, dev_ui::panel_url())
         .title("Screen Assistant")
         .inner_size(440.0, 640.0)
         .always_on_top(true)
-        .visible_on_all_workspaces(true)
+        .visible_on_all_workspaces(!locked)
         .build();
     match r {
         Ok(w) => {
             lab_stealth::harden_window(&w);
+            #[cfg(target_os = "macos")]
+            panel_presence::configure_fullscreen_overlay(&w);
             panel_pin::pin_panel_to_primary(app, &w);
             panel_presence::apply_sticky(&w);
             panel_lock::enforce_if_locked(app, &w);

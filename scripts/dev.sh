@@ -6,6 +6,8 @@
 #   ./scripts/dev.sh --release  optimized build (still uses proctor-lab feature)
 set -euo pipefail
 
+export SCREEN_ASSISTANT_FORCE_HOTKEYS=1
+
 export PATH="$HOME/.local/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=ensure-cargo-target.sh
@@ -92,6 +94,14 @@ if $RELEASE; then
   TAURI_CMD+=(--release)
 fi
 if cargo tauri --version >/dev/null 2>&1; then
-  exec cargo "${TAURI_CMD[@]}" "${CARGO_EXTRA[@]}"
+  if ((${#CARGO_EXTRA[@]} > 0)); then
+    exec cargo "${TAURI_CMD[@]}" "${CARGO_EXTRA[@]}"
+  else
+    exec cargo "${TAURI_CMD[@]}"
+  fi
 fi
-exec npx --yes @tauri-apps/cli@2 "${TAURI_CMD[@]}" "${CARGO_EXTRA[@]}"
+if ((${#CARGO_EXTRA[@]} > 0)); then
+  exec npx --yes @tauri-apps/cli@2 "${TAURI_CMD[@]}" "${CARGO_EXTRA[@]}"
+else
+  exec npx --yes @tauri-apps/cli@2 "${TAURI_CMD[@]}"
+fi

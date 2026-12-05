@@ -17,6 +17,11 @@ const MARKERS: &[&str] = &[
 
 /// True when a known lockdown / proctor client appears to be running.
 pub fn lockdown_active() -> bool {
+    if std::env::var("SCREEN_ASSISTANT_FORCE_HOTKEYS")
+        .is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+    {
+        return false;
+    }
     let hit = scan_process_list();
     if hit {
         std::env::set_var("SCREEN_ASSISTANT_LDB_ACTIVE", "1");

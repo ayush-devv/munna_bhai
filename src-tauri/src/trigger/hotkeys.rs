@@ -1,10 +1,11 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, Monitor};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::assist_mode::AssistMode;
 use crate::capture::{CaptureTarget, DisplayRef};
@@ -24,6 +25,7 @@ pub enum HotkeyAction {
     Lld,
     Dsa,
     TogglePanelLock,
+    ShowPanel,
 }
 
 const BINDINGS: [(Code, HotkeyAction); 9] = [
@@ -49,6 +51,7 @@ impl HotkeyAction {
 }
 
 static LAST_FIRE: Mutex<Option<HashMap<HotkeyAction, Instant>>> = Mutex::new(None);
+static HOTKEYS_OK: AtomicBool = AtomicBool::new(false);
 
 /// Per-action debounce: ⌥A then ⌥S quickly both fire; a bouncing ⌥A doesn't fire twice.
 fn debounced(action: HotkeyAction, now: Instant) -> bool {
@@ -65,20 +68,70 @@ fn debounced(action: HotkeyAction, now: Instant) -> bool {
 }
 
 
-fn register_panel_lock_hotkey(app: &AppHandle) -> Result<(), String> {
-    let action = HotkeyAction::TogglePanelLock;
-    let shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyP);
+
+fn bind_capture_shortcut(
+    app: &AppHandle,
+    code: Code,
+    action: HotkeyAction,
+    mods: Modifiers,
+) -> Result<(), String> {
+    let shortcut = Shortcut::new(Some(mods), code);
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _s, event| {
             if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
-                dispatch(app, action);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    dispatch(&app, action);
+                });
             }
         })
-        .map_err(|e| format!("⌥P panel lock: {e}"))
+        .map_err(|e| format!("{action:?} {mods:?}: {e}"))
+}
+
+fn register_show_panel_hotkey(app: &AppHandle) -> Result<(), String> {
+    let action = HotkeyAction::ShowPanel;
+    for mods in [Modifiers::ALT, Modifiers::ALT | Modifiers::CONTROL] {
+        let shortcut = Shortcut::new(Some(mods), Code::KeyO);
+        app.global_shortcut()
+            .on_shortcut(shortcut, move |app, _s, event| {
+                if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        dispatch(&app, action);
+                    });
+                }
+            })
+            .map_err(|e| format!("show panel {mods:?}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn register_panel_lock_hotkey(app: &AppHandle) -> Result<(), String> {
+    let action = HotkeyAction::TogglePanelLock;
+    for mods in [Modifiers::ALT, Modifiers::ALT | Modifiers::CONTROL] {
+        let shortcut = Shortcut::new(Some(mods), Code::KeyP);
+        app.global_shortcut()
+            .on_shortcut(shortcut, move |app, _s, event| {
+                if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        dispatch(&app, action);
+                    });
+                }
+            })
+            .map_err(|e| format!("panel lock {mods:?}: {e}"))?;
+    }
+    Ok(())
 }
 
 pub fn register(app: &AppHandle) -> Result<(), String> {
+    info!("hotkeys: registering (⌥P ⌥O + capture keys)");
+    if let Ok(exe) = std::env::current_exe() {
+        info!(path = %exe.display(), "hotkeys: add Input Monitoring for this binary if shortcuts never fire");
+    }
+    let _ = app.global_shortcut().unregister_all();
     register_panel_lock_hotkey(app)?;
+    register_show_panel_hotkey(app)?;
     #[cfg(feature = "proctor-lab")]
     if crate::ldb_guard::lockdown_active() {
         warn!("capture hotkeys deferred (proctor/lockdown app); ⌥P panel lock still works");
@@ -89,20 +142,28 @@ pub fn register(app: &AppHandle) -> Result<(), String> {
         if matches!(action, HotkeyAction::TogglePanelLock) {
             continue;
         }
-        let shortcut = Shortcut::new(Some(Modifiers::ALT), code);
-        let r = app
-            .global_shortcut()
-            .on_shortcut(shortcut, move |app, _s, event| {
-                if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
-                    dispatch(app, action);
-                }
-            });
-        if let Err(e) = r {
-            warn!(?action, %e, "hotkey registration failed (taken by another app?)");
+        let alt = bind_capture_shortcut(app, code, action, Modifiers::ALT);
+        let ctrl_alt = bind_capture_shortcut(
+            app,
+            code,
+            action,
+            Modifiers::ALT | Modifiers::CONTROL,
+        );
+        if alt.is_err() && ctrl_alt.is_err() {
+            if let Err(e) = &alt {
+                warn!(?action, %e, "hotkey ⌥ registration failed");
+            }
+            if let Err(e) = &ctrl_alt {
+                warn!(?action, %e, "hotkey ⌃⌥ registration failed");
+            }
             failed.push(format!("{action:?}"));
         }
     }
     if failed.is_empty() {
+        info!(
+            "capture hotkeys registered (⌥/⌃⌥ + A B V R M H L D O; pin ⌥P — use ⌃⌥ when maximized app owns ⌥)"
+        );
+        HOTKEYS_OK.store(true, Ordering::SeqCst);
         Ok(())
     } else {
         Err(format!(
@@ -111,9 +172,28 @@ pub fn register(app: &AppHandle) -> Result<(), String> {
         ))
     }
 }
+
+/// macOS can drop global shortcuts after Space / fullscreen changes; re-register if needed.
+pub fn ensure_registered(app: &AppHandle) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let probe = Shortcut::new(Some(Modifiers::ALT), Code::KeyA);
+    if HOTKEYS_OK.load(Ordering::SeqCst) && app.global_shortcut().is_registered(probe) {
+        return;
+    }
+    warn!("hotkeys missing after focus/Space change; re-registering");
+    if register(app).is_err() {
+        HOTKEYS_OK.store(false, Ordering::SeqCst);
+    }
+}
+
 pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
+    info!(?action, "hotkey fired");
     if matches!(action, HotkeyAction::TogglePanelLock) {
         crate::panel_lock::toggle(app);
+        return;
+    }
+    if matches!(action, HotkeyAction::ShowPanel) {
+        crate::show_panel(app);
         return;
     }
     let state = app.state::<AppState>();
@@ -150,7 +230,7 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
             verify: false,
             mode: AssistMode::Lld,
         },
-        HotkeyAction::TogglePanelLock => unreachable!(),
+        HotkeyAction::TogglePanelLock | HotkeyAction::ShowPanel => unreachable!(),
         HotkeyAction::Dsa => OrchMsg::Trigger {
             target: CaptureTarget::Display(display),
             verify: false,
@@ -173,6 +253,10 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
     }
     if !stealth {
         crate::ensure_panel(app);
+        #[cfg(target_os = "macos")]
+        if crate::panel_lock::is_locked(app) {
+            crate::panel_nspanel::reassert_with_mode(app, "hotkey");
+        }
     }
 }
 

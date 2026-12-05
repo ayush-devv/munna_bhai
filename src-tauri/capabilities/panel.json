@@ -3,7 +3,8 @@
   "identifier": "panel",
   "description": "Answer panel: listen to orchestrator events and call the panel commands. No window/webview/app core permissions, no plugins.",
   "windows": [
-    "panel"
+    "panel",
+    "panel-hud"
   ],
   "permissions": [
     "core:event:default",

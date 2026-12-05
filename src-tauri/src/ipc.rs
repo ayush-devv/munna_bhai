@@ -97,7 +97,8 @@ impl UiSink for TauriSink {
         if matches!(ev, UiEvent::AnswerStart { .. }) {
             crate::show_panel(&self.0);
         }
-        let _ = self.0.emit_to("panel", ev.name(), &ev);
+        let label = crate::panel_ui_label(&self.0);
+        let _ = self.0.emit_to(label, ev.name(), &ev);
     }
 }
 
