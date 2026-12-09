@@ -91,7 +91,15 @@ pub fn ensure_nspanel(app: &AppHandle) {
         return;
     }
     if app.get_webview_window(PANEL).is_some() {
+        if convert_webview_to_panel(app).is_ok() && app.get_webview_panel(PANEL).is_ok() {
+            info!("panel-nspanel: swizzled existing webview to NSPanel");
+            return;
+        }
         teardown_panel(app);
+    }
+    if app.get_webview_window(PANEL).is_some() {
+        warn!("panel-nspanel: panel label still in use; skipping PanelBuilder");
+        return;
     }
     build_native_panel(app);
 }

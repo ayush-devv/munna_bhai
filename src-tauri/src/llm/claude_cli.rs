@@ -411,7 +411,7 @@ fn classify(msg: &str) -> LlmError {
         || m.contains("invalid api key")
     {
         LlmError::Other(format!(
-            "Claude Code isn't logged in — run `claude` in a terminal and /login. ({msg})"
+            "Claude Code OAuth expired/revoked — run `claude auth logout` then `claude auth login` in Terminal.app; verify with `claude -p "say ok"` before using hotkeys. ({msg})"
         ))
     } else if m.contains("rate limit") || m.contains("usage limit") || m.contains("limit reached") {
         LlmError::RateLimit
