@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-show-arrow-cursor"
+description = "Enables the show_arrow_cursor command without any pre-configured scope."
+commands.allow = ["show_arrow_cursor"]
+
+[[permission]]
+identifier = "deny-show-arrow-cursor"
+description = "Denies the show_arrow_cursor command without any pre-configured scope."
+commands.deny = ["show_arrow_cursor"]
