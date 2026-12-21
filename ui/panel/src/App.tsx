@@ -13,6 +13,7 @@ import {
 import { StatusBar } from "./StatusBar";
 import { AnswerView } from "./AnswerView";
 import { FollowUpBox } from "./FollowUpBox";
+import { ResizeGrip } from "./ResizeGrip";
 import { ApiKeyForm, PermissionCard } from "./Setup";
 import { History } from "./History";
 
@@ -42,6 +43,7 @@ export default function App() {
 
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -80,6 +82,16 @@ export default function App() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [refreshStatus, refreshHistory]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<{ delta: number }>("panel-scroll", (e) => {
+      scrollRef.current?.scrollBy({ top: e.payload.delta, behavior: "auto" });
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -281,60 +293,66 @@ export default function App() {
         />
       )}
 
-      <main className="main">
-        {kind === "escalation" && !error && !answer && (
-          <div className="muted small">Escalating to a stronger model…</div>
-        )}
-        {kind === "follow_up" && question && <div className="question">{question}</div>}
-        {notice && <div className="notice">{notice}</div>}
-
-        {error && (
-          <div className="error-box">
-            <div>{error.message}</div>
-            {error.retryable && (
-              <div className="muted small">Retry: press the hotkey again or ask a follow-up.</div>
+      <div className="panel-body">
+        <div ref={scrollRef} className="panel-scroll">
+          <main className="main">
+            {kind === "escalation" && !error && !answer && (
+              <div className="muted small">Escalating to a stronger model…</div>
             )}
-          </div>
-        )}
+            {kind === "follow_up" && question && <div className="question">{question}</div>}
+            {notice && <div className="notice">{notice}</div>}
 
-        <AnswerView
-          text={answer}
-          placeholder={reqId == null && !error ? "Press a hotkey to ask about your screen." : undefined}
-        />
-
-        {reqId != null && (
-          <div className="feedback row">
-            <button
-              type="button"
-              className={`btn-icon${feedback === "up" ? " active" : ""}`}
-              disabled={!done || feedback !== "none"}
-              onClick={() => void sendFeedback(1)}
-              title="Good answer"
-            >
-              👍
-            </button>
-            <button
-              type="button"
-              className={`btn-icon${feedback === "down" ? " active" : ""}`}
-              disabled={!done || feedback !== "none"}
-              onClick={() => void sendFeedback(-1)}
-              title="Bad answer — ask a stronger model"
-            >
-              👎
-            </button>
-            {/* A notice after 👎 means no escalation will come (it says why). */}
-            {feedback === "down" && !notice && (
-              <span className="muted small">Asking a stronger model…</span>
+            {error && (
+              <div className="error-box">
+                <div>{error.message}</div>
+                {error.retryable && (
+                  <div className="muted small">Retry: press the hotkey again or ask a follow-up.</div>
+                )}
+              </div>
             )}
-            {feedback === "up" && <span className="muted small">Thanks!</span>}
-          </div>
-        )}
-        {actionError && <div className="error-text">{actionError}</div>}
-      </main>
 
-      <FollowUpBox />
+            <AnswerView
+              text={answer}
+              placeholder={reqId == null && !error ? "Press a hotkey to ask about your screen." : undefined}
+            />
 
-      <History items={history} error={historyError} />
+            {reqId != null && (
+              <div className="feedback row">
+                <button
+                  type="button"
+                  className={`btn-icon${feedback === "up" ? " active" : ""}`}
+                  disabled={!done || feedback !== "none"}
+                  onClick={() => void sendFeedback(1)}
+                  title="Good answer"
+                >
+                  👍
+                </button>
+                <button
+                  type="button"
+                  className={`btn-icon${feedback === "down" ? " active" : ""}`}
+                  disabled={!done || feedback !== "none"}
+                  onClick={() => void sendFeedback(-1)}
+                  title="Bad answer — ask a stronger model"
+                >
+                  👎
+                </button>
+                {feedback === "down" && !notice && (
+                  <span className="muted small">Asking a stronger model…</span>
+                )}
+                {feedback === "up" && <span className="muted small">Thanks!</span>}
+              </div>
+            )}
+            {actionError && <div className="error-text">{actionError}</div>}
+          </main>
+        </div>
+
+        <div className="panel-footer">
+          <FollowUpBox />
+          <History items={history} error={historyError} />
+        </div>
+      </div>
+
+      <ResizeGrip />
     </div>
   );
 }

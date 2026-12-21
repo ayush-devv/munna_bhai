@@ -12,6 +12,8 @@ use crate::llm::Usage;
 use crate::assist_mode::AssistMode;
 use crate::orchestrator::messages::OrchMsg;
 use crate::orchestrator::OrchestratorHandle;
+use crate::lockdown_phase::{self, LockdownPhase, OperationMode};
+use crate::partner_allowlist;
 use crate::store::db::{DbHandle, HistoryItem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -256,6 +258,10 @@ pub struct AppStatus {
     pub panel_locked: bool,
     pub debug: bool,
     pub screen_capture_identity: Option<String>,
+    pub lockdown_phase: LockdownPhase,
+    pub operation_mode: OperationMode,
+    pub companion_enabled: bool,
+    pub partner_id: Option<String>,
     pub ui: UiSnapshot,
 }
 
@@ -268,6 +274,10 @@ pub fn get_app_status(state: State<'_, AppState>) -> AppStatus {
         panel_locked: state.panel_locked.lock().map(|g| *g).unwrap_or(false),
         debug: cfg!(debug_assertions),
         screen_capture_identity: std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned()),
+        lockdown_phase: lockdown_phase::phase(),
+        operation_mode: lockdown_phase::operation_mode(),
+        companion_enabled: lockdown_phase::companion_wanted(),
+        partner_id: partner_allowlist::partner_id(),
         ui,
     }
 }
@@ -415,6 +425,66 @@ pub fn request_permission() -> bool {
     {
         true
     }
+}
+
+/// Quit and reopen the app bundle (macOS needs this after Screen Recording is toggled in Settings).
+#[tauri::command]
+pub fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
+    use std::path::PathBuf;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundle = exe
+        .parent()
+        .and_then(|macos| macos.parent())
+        .and_then(|contents| contents.parent())
+        .filter(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(PathBuf::from);
+    if let Some(app_path) = bundle {
+        std::process::Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg(&app_path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    } else {
+        std::process::Command::new(&exe)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PanelSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[tauri::command]
+pub fn get_panel_size(window: WebviewWindow) -> Result<PanelSize, String> {
+    let physical = window.inner_size().map_err(|e| e.to_string())?;
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    Ok(PanelSize {
+        width: physical.width as f64 / scale,
+        height: physical.height as f64 / scale,
+    })
+}
+
+#[tauri::command]
+pub fn resize_panel(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    use tauri::{LogicalSize, Size};
+    let w = width.max(300.0);
+    let h = height.max(280.0);
+    window
+        .set_size(Size::Logical(LogicalSize::new(w, h)))
+        .map_err(|e| e.to_string())?;
+    crate::macos_cursor::show_arrow_cursor();
+    Ok(())
+}
+
+/// WebKit can hide the mouse over `cursor: default` text fields while typing — force the arrow.
+#[tauri::command]
+pub fn show_arrow_cursor() {
+    crate::macos_cursor::show_arrow_cursor();
 }
 
 #[tauri::command]

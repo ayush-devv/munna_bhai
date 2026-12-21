@@ -26,6 +26,9 @@ pub enum HotkeyAction {
     Dsa,
     TogglePanelLock,
     ShowPanel,
+    FocusFollowUp,
+    ScrollPanelUp,
+    ScrollPanelDown,
 }
 
 const BINDINGS: [(Code, HotkeyAction); 9] = [
@@ -98,6 +101,43 @@ fn bind_capture_shortcut(
         .map_err(|e| format!("{action:?} {mods:?}: {e}"))
 }
 
+fn register_scroll_panel_hotkeys(app: &AppHandle) {
+    // ⌥K/⌥J are reliable on macOS; arrow keys are often taken by the OS or other apps.
+    let bindings = [
+        (Code::KeyK, HotkeyAction::ScrollPanelUp),
+        (Code::KeyJ, HotkeyAction::ScrollPanelDown),
+        (Code::ArrowUp, HotkeyAction::ScrollPanelUp),
+        (Code::ArrowDown, HotkeyAction::ScrollPanelDown),
+    ];
+    for (code, action) in bindings {
+        for mods in [Modifiers::ALT, Modifiers::ALT | Modifiers::CONTROL] {
+            let shortcut = Shortcut::new(Some(mods), code);
+            if let Err(e) = app.global_shortcut().on_shortcut(shortcut, move |app, _s, event| {
+                if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
+                    run_on_main(app, action);
+                }
+            }) {
+                warn!(?action, ?code, %e, "scroll panel hotkey not registered");
+            }
+        }
+    }
+}
+
+fn register_focus_followup_hotkey(app: &AppHandle) -> Result<(), String> {
+    let action = HotkeyAction::FocusFollowUp;
+    for mods in [Modifiers::ALT, Modifiers::ALT | Modifiers::CONTROL] {
+        let shortcut = Shortcut::new(Some(mods), Code::KeyF);
+        app.global_shortcut()
+            .on_shortcut(shortcut, move |app, _s, event| {
+                if event.state == ShortcutState::Pressed && debounced(action, Instant::now()) {
+                    run_on_main(app, action);
+                }
+            })
+            .map_err(|e| format!("focus follow-up {mods:?}: {e}"))?;
+    }
+    Ok(())
+}
+
 fn register_show_panel_hotkey(app: &AppHandle) -> Result<(), String> {
     let action = HotkeyAction::ShowPanel;
     for mods in [Modifiers::ALT, Modifiers::ALT | Modifiers::CONTROL] {
@@ -136,10 +176,15 @@ pub fn register(app: &AppHandle) -> Result<(), String> {
     let _ = app.global_shortcut().unregister_all();
     register_panel_lock_hotkey(app)?;
     register_show_panel_hotkey(app)?;
+    register_focus_followup_hotkey(app)?;
+    register_scroll_panel_hotkeys(app);
     #[cfg(feature = "proctor-lab")]
-    if crate::ldb_guard::lockdown_active() {
-        warn!("capture hotkeys deferred (proctor/lockdown app); ⌥P panel lock still works");
-        return Ok(());
+    {
+        crate::lockdown_phase::refresh_from_process_scan(crate::ldb_guard::scan_lockdown_processes());
+        if crate::lockdown_phase::should_defer_capture_hotkeys() {
+            warn!("capture hotkeys deferred (proctor/lockdown app); ⌥P panel lock still works");
+            return Ok(());
+        }
     }
     let mut failed = Vec::new();
     for (code, action) in BINDINGS {
@@ -165,7 +210,7 @@ pub fn register(app: &AppHandle) -> Result<(), String> {
     }
     if failed.is_empty() {
         info!(
-            "capture hotkeys registered (⌥/⌃⌥ + A B V R M H L D O; pin ⌥P — use ⌃⌥ when maximized app owns ⌥)"
+            "capture hotkeys registered (⌥/⌃⌥ + A B V R M H L D O F; panel ⌥O; follow-up ⌥F; scroll ⌥K/⌥J; pin ⌥P — use ⌃⌥ when maximized app owns ⌥)"
         );
         HOTKEYS_OK.store(true, Ordering::SeqCst);
         Ok(())
@@ -198,6 +243,18 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
     }
     if matches!(action, HotkeyAction::ShowPanel) {
         crate::show_panel(app);
+        return;
+    }
+    if matches!(action, HotkeyAction::FocusFollowUp) {
+        crate::focus_followup_input(app);
+        return;
+    }
+    if matches!(action, HotkeyAction::ScrollPanelUp) {
+        crate::scroll_panel_content(app, -120);
+        return;
+    }
+    if matches!(action, HotkeyAction::ScrollPanelDown) {
+        crate::scroll_panel_content(app, 120);
         return;
     }
     let state = app.state::<AppState>();
@@ -234,7 +291,11 @@ pub fn dispatch(app: &AppHandle, action: HotkeyAction) {
             verify: false,
             mode: AssistMode::Lld,
         },
-        HotkeyAction::TogglePanelLock | HotkeyAction::ShowPanel => unreachable!(),
+        HotkeyAction::TogglePanelLock
+        | HotkeyAction::ShowPanel
+        | HotkeyAction::FocusFollowUp
+        | HotkeyAction::ScrollPanelUp
+        | HotkeyAction::ScrollPanelDown => unreachable!(),
         HotkeyAction::Dsa => OrchMsg::Trigger {
             target: CaptureTarget::Display(display),
             verify: false,

@@ -1,6 +1,6 @@
-//! macOS activation policy for floating over other apps' fullscreen Spaces.
+//! macOS activation policy: Accessory hides the Dock icon while keeping overlay windows.
 
-#[cfg(all(target_os = "macos", feature = "proctor-lab"))]
+#[cfg(target_os = "macos")]
 pub fn init_before_tauri() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
@@ -15,10 +15,10 @@ pub fn init_before_tauri() {
     info!("macos: NSApplicationActivationPolicyAccessory applied before Tauri");
 }
 
-#[cfg(not(all(target_os = "macos", feature = "proctor-lab")))]
+#[cfg(not(target_os = "macos"))]
 pub fn init_before_tauri() {}
 
-#[cfg(all(target_os = "macos", feature = "proctor-lab"))]
+#[cfg(target_os = "macos")]
 pub fn reinforce_from_tauri(app: &tauri::AppHandle) {
     use tracing::info;
     if app
@@ -29,5 +29,5 @@ pub fn reinforce_from_tauri(app: &tauri::AppHandle) {
     }
 }
 
-#[cfg(not(all(target_os = "macos", feature = "proctor-lab")))]
+#[cfg(not(target_os = "macos"))]
 pub fn reinforce_from_tauri(_app: &tauri::AppHandle) {}

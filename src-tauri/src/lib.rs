@@ -12,10 +12,14 @@ pub mod trigger;
 mod window_exclude;
 mod lab_stealth;
 mod ldb_guard;
+mod lockdown_phase;
+mod companion_server;
+mod partner_allowlist;
 mod dev_ui;
 mod panel_pin;
 mod panel_lock;
 pub mod macos_policy;
+mod macos_cursor;
 #[cfg(target_os = "macos")]
 mod panel_nspanel;
 mod panel_presence;
@@ -26,7 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewWindowBuilder};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
 use tracing::{error, info, warn};
 
 use crate::ipc::{AppState, StartupStatus, TauriSink};
@@ -67,6 +72,10 @@ pub fn run() {
             ipc::clear_api_key,
             ipc::request_permission,
             ipc::open_permission_settings,
+            ipc::relaunch_app,
+            ipc::show_arrow_cursor,
+            ipc::get_panel_size,
+            ipc::resize_panel,
             ipc::toggle_panel_lock,
             ipc::dev_trigger,
         ])
@@ -76,6 +85,9 @@ pub fn run() {
             lab_stealth::mark_startup_lab_mode();
             dev_ui::sync_panel_to_vite(&handle);
             start(&handle);
+            crate::lockdown_phase::refresh_from_process_scan(crate::ldb_guard::scan_lockdown_processes());
+            crate::companion_server::maybe_start(&handle);
+            crate::lockdown_phase::start_poller(handle.clone());
             build_tray(&handle)?;
             match trigger::hotkeys::register(&handle) {
                 Ok(()) => tracing::info!("hotkeys: registration finished OK"),
@@ -243,7 +255,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &region, &quit])?;
     let mut tray = TrayIconBuilder::new()
-        .tooltip("Screen Assistant")
+        .tooltip("Navigate")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -288,6 +300,74 @@ pub fn hide_panel(app: &AppHandle) {
         let _ = w.hide();
     }
 }
+
+#[derive(Clone, Serialize)]
+pub struct PanelScrollEvent {
+    pub delta: i32,
+}
+
+/// Scroll panel content without focusing the panel (⌥↑ / ⌥↓).
+pub fn scroll_panel_content(app: &AppHandle, delta: i32) {
+    show_panel_without_focus(app);
+    let payload = PanelScrollEvent { delta };
+    let _ = app.emit("panel-scroll", payload.clone());
+    let _ = app.emit_to(PANEL, "panel-scroll", payload.clone());
+    let _ = app.emit_to(PANEL_HUD, "panel-scroll", payload);
+}
+
+fn show_panel_without_focus(app: &AppHandle) {
+    ensure_panel(app);
+    #[cfg(target_os = "macos")]
+    {
+        use tauri_nspanel::ManagerExt;
+        panel_nspanel::reassert_with_mode(app, "show");
+        if let Ok(hud) = app.get_webview_panel(PANEL_HUD) {
+            if hud.is_visible() {
+                hud.show();
+                panel_nspanel::reassert_with_mode(app, "show");
+                return;
+            }
+        }
+        if let Ok(panel) = app.get_webview_panel(PANEL) {
+            panel.show();
+            panel_nspanel::reassert_with_mode(app, "show");
+            return;
+        }
+    }
+    if let Some(w) = app.get_webview_window(PANEL) {
+        panel_pin::pin_panel_to_primary(app, &w);
+        panel_lock::enforce_if_locked(app, &w);
+        let _ = w.show();
+        panel_presence::apply_sticky(&w);
+    }
+}
+
+/// Show the panel and focus the follow-up text field (⌥F).
+pub fn focus_followup_input(app: &AppHandle) {
+    show_panel(app);
+    let label = panel_ui_label(app);
+    let _ = app.emit_to(label, "focus-followup", true);
+    if label != PANEL {
+        let _ = app.emit_to(PANEL, "focus-followup", true);
+    }
+    if let Some(w) = app.get_webview_window(PANEL) {
+        let _ = w.set_focus();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use tauri_nspanel::ManagerExt;
+        if let Ok(panel) = app.get_webview_panel(PANEL) {
+            if let Some(w) = panel.to_window() {
+                let _ = w.set_focus();
+            }
+        } else if let Ok(hud) = app.get_webview_panel(PANEL_HUD) {
+            if let Some(w) = hud.to_window() {
+                let _ = w.set_focus();
+            }
+        }
+    }
+}
+
 
 pub(crate) fn show_panel(app: &AppHandle) {
     ensure_panel(app);
@@ -343,7 +423,7 @@ pub fn ensure_panel(app: &AppHandle) {
     }
     let locked = panel_lock::is_locked(app);
     let r = WebviewWindowBuilder::new(app, PANEL, dev_ui::panel_url())
-        .title("Screen Assistant")
+        .title("Navigate")
         .inner_size(440.0, 640.0)
         .always_on_top(true)
         .visible_on_all_workspaces(!locked)

@@ -3,23 +3,63 @@
   color: #e8e8e8;
   background: #1a1a1e;
   color-scheme: dark;
+  --answer-font-size: 14px;
+  --code-font-size: 11px;
+  --code-line-height: 1.4;
 }
 
 * {
   box-sizing: border-box;
 }
 
-body {
+html,
+body,
+#root {
+  height: 100%;
   margin: 0;
+  overflow: hidden;
 }
 
 .app {
   position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100vh;
+  max-height: 100vh;
   padding: 12px;
   gap: 10px;
+  cursor: default;
+  overflow: hidden;
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.panel-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  cursor: default;
+}
+
+.panel-footer {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid #2a2a32;
+}
+
+.app input[type="text"]:focus,
+.app input[type="password"]:focus {
+  cursor: auto;
 }
 
 .row {
@@ -55,6 +95,12 @@ body {
   gap: 6px;
   font-size: 12px;
   flex-wrap: wrap;
+  cursor: default;
+  user-select: none;
+}
+
+.status-bar * {
+  cursor: default;
 }
 
 .status-dot {
@@ -90,13 +136,13 @@ body {
   border-color: #2f6b3e;
 }
 
-/* Buttons & inputs */
+/* Buttons & inputs — keep system arrow on hover/click (no hand pointer). */
 .btn,
 .btn-small,
 .btn-icon,
 .history-toggle {
   font: inherit;
-  cursor: pointer;
+  cursor: default;
   color: inherit;
 }
 
@@ -152,6 +198,7 @@ input[type="password"] {
   background: #111;
   color: inherit;
   font: inherit;
+  caret-color: #b8c4ff;
 }
 
 form.row {
@@ -207,11 +254,10 @@ form.row {
 
 /* Main answer */
 .main {
-  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-height: 0;
+  padding-bottom: 8px;
 }
 
 .question {
@@ -226,12 +272,24 @@ form.row {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.45;
-  font-size: 14px;
+  font-size: var(--answer-font-size);
   user-select: text;
+  cursor: default;
 }
 
 .answer-text {
   white-space: pre-wrap;
+}
+
+.answer-text .inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(var(--code-font-size) + 0.5px);
+  line-height: var(--code-line-height);
+  background: #1d1d22;
+  border: 1px solid #333;
+  border-radius: 3px;
+  padding: 0 4px;
+  word-break: break-word;
 }
 
 .code-block {
@@ -240,6 +298,7 @@ form.row {
   border-radius: 6px;
   background: #111114;
   overflow: hidden;
+  cursor: default;
 }
 
 .code-head {
@@ -260,11 +319,12 @@ form.row {
   padding: 8px 10px;
   overflow-x: auto;
   white-space: pre;
+  line-height: var(--code-line-height);
 }
 
 .code-block code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
+  font-size: var(--code-font-size);
 }
 
 /* Follow-up */
@@ -275,9 +335,17 @@ form.row {
 }
 
 /* Compact follow-up: smaller than the setup inputs. */
+.followup {
+  cursor: default;
+}
+
 .followup input[type="text"] {
   padding: 4px 8px;
   font-size: 12px;
+}
+
+.followup input[type="text"]:not(:focus) {
+  cursor: default;
 }
 .followup .btn {
   padding: 4px 10px;
@@ -323,7 +391,7 @@ form.row {
   background: #202026;
   color: inherit;
   font: inherit;
-  cursor: pointer;
+  cursor: default;
 }
 
 .history-item.selected {
@@ -358,6 +426,24 @@ form.row {
 }
 
 
+.resize-grip {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 18px;
+  height: 18px;
+  cursor: default;
+  touch-action: none;
+  z-index: 30;
+  opacity: 0.35;
+  background: linear-gradient(135deg, transparent 50%, #6a6a78 50%);
+  border-bottom-right-radius: 4px;
+}
+
+.resize-grip:hover {
+  opacity: 0.65;
+}
+
 /* Pin indicator: a single small dot in the top-right corner. Click or ⌥P toggles it. */
 .pin-dot {
   position: absolute;
@@ -370,7 +456,7 @@ form.row {
   border-radius: 50%;
   border: 1px solid #555;
   background: #777;
-  cursor: pointer;
+  cursor: default;
   transition: background 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
 .pin-dot:hover {

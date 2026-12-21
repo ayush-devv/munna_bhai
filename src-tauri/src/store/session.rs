@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn record_reports_the_slot_used_once_full() {
         let mut s = Session::default();
-        s.start_capture(1, Some(prep(1)));
+        s.start_capture(1, Some(prep(1)), crate::assist_mode::AssistMode::Default);
         for i in 0..MAX_EXCHANGES {
             assert_eq!(s.record(1, i, format!("q{i}"), format!("a{i}")), Some(i));
         }

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { api, errMsg } from "./api";
+import { useKeepArrowCursor } from "./useKeepArrowCursor";
 
 export function ApiKeyForm({ onSaved }: { onSaved: () => void }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const arrow = useKeepArrowCursor();
 
   const clearClaude = async () => {
     setBusy(true);
@@ -58,6 +60,10 @@ export function ApiKeyForm({ onSaved }: { onSaved: () => void }) {
           autoComplete="off"
           spellCheck={false}
           onChange={(e) => setKey(e.target.value)}
+          onFocus={arrow.onFocus}
+          onBlur={arrow.onBlur}
+          onKeyDown={arrow.nudge}
+          onInput={arrow.nudge}
         />
         <button type="submit" className="btn" disabled={busy || !key.trim()}>
           {busy ? "Saving…" : "Save API key"}
@@ -90,15 +96,25 @@ export function PermissionCard({
     return () => window.clearInterval(t);
   }, [onChanged]);
 
+  const relaunch = async () => {
+    try {
+      await api.relaunchApp();
+    } catch (e) {
+      setMsg(errMsg(e));
+    }
+  };
   const request = async () => {
     try {
       const granted = await api.requestPermission();
       setMsg(
         granted
-          ? "Access granted — if capture still fails, quit the app fully and start again."
-          : "Not granted yet — use Open Settings, enable the toggle, then quit and restart the app.",
+          ? "Access granted — use Restart app below (macOS applies Screen Recording only after a full quit)."
+          : "If no system dialog appeared, open Settings, enable Navigate, then use Restart app.",
       );
       onChanged();
+      if (granted) {
+        window.setTimeout(() => void relaunch(), 800);
+      }
     } catch (e) {
       setMsg(errMsg(e));
     }
@@ -106,15 +122,17 @@ export function PermissionCard({
   const open = async () => {
     try {
       await api.openPermissionSettings();
-      setMsg("Enable Screen Assistant in the list, then quit this app and run ./scripts/dev.sh again.");
+      setMsg(
+        "Turn ON only Navigate under /Applications/Navigate.app. Then click Restart app (closing the panel is not enough).",
+      );
     } catch (e) {
       setMsg(errMsg(e));
     }
   };
 
   const appLabel = identity?.includes(".app/")
-    ? "Screen Assistant"
-    : identity?.split("/").pop() ?? "Screen Assistant";
+    ? "Navigate"
+    : identity?.split("/").pop() ?? "Navigate";
 
   return (
     <div className="card">
@@ -134,10 +152,14 @@ export function PermissionCard({
         <button type="button" className="btn btn-secondary" onClick={() => void open()}>
           Open Settings
         </button>
+        <button type="button" className="btn btn-secondary" onClick={() => void relaunch()}>
+          Restart app
+        </button>
       </div>
       <div className="muted small">
-        macOS usually needs a full quit after you toggle permission (not just closing the panel). Prefer{" "}
-        <code>./scripts/dev.sh</code> so the app runs as Screen Assistant.app.
+        macOS applies Screen Recording only after a <strong>full quit</strong>, not hiding the panel. If the toggle is
+        already ON but capture still fails, turn it OFF and ON again, then Restart app. Reinstalling the app also
+        requires granting permission again.
       </div>
       {msg && <div className="small">{msg}</div>}
     </div>

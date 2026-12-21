@@ -227,12 +227,12 @@ fn build_native_panel(app: &AppHandle) {
     };
     match PanelBuilder::<_, AssistantPanel>::new(app, PANEL)
         .url(dev_ui::panel_url())
-        .title("Screen Assistant")
+        .title("Navigate")
         .size(tauri::Size::Logical(tauri::LogicalSize {
             width: 440.0,
             height: 640.0,
         }))
-        .resizable(true)
+        .resizable(false)
         .floating(true)
         .hides_on_deactivate(false)
         .no_activate(true)
@@ -452,12 +452,12 @@ fn sync_fullscreen_hud(
     );
     match PanelBuilder::<_, AssistantPanel>::new(app, PANEL_HUD)
         .url(dev_ui::panel_url())
-        .title("Screen Assistant")
+        .title("Navigate")
         .size(tauri::Size::Logical(tauri::LogicalSize {
             width: 440.0,
             height: 640.0,
         }))
-        .resizable(true)
+        .resizable(false)
         .floating(true)
         .hides_on_deactivate(false)
         .no_activate(true)

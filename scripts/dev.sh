@@ -7,6 +7,9 @@
 set -euo pipefail
 
 export SCREEN_ASSISTANT_FORCE_HOTKEYS=1
+# Optional loopback companion (see research/proctor-lab/COMPANION_AND_LOCKDOWN.md):
+# export SCREEN_ASSISTANT_COMPANION=auto
+# export SCREEN_ASSISTANT_COMPANION_TOKEN="$(openssl rand -hex 16)"
 
 export PATH="$HOME/.local/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,6 +27,21 @@ pkill -f "target/(debug|release)/screen-assistant" 2>/dev/null || true
 pkill -f "vite --port ${UI_PORT}" 2>/dev/null || true
 
 unset ANTHROPIC_API_KEY
+
+# Optional: long-lived Claude Code token (`claude setup-token`). Screen Assistant runs
+# `claude -p`; child processes inherit CLAUDE_CODE_OAUTH_TOKEN when set here or in the shell.
+for _oauth_env in \
+  "$HOME/.screen-assistant/claude_oauth.env" \
+  "$HOME/.config/screen-assistant/claude_oauth.env"; do
+  if [[ -f "$_oauth_env" ]]; then
+    set -a
+    # shellcheck source=/dev/null
+    source "$_oauth_env"
+    set +a
+    echo "LLM auth: Claude Code OAuth token from $_oauth_env"
+    break
+  fi
+done
 
 RELEASE=false
 CARGO_EXTRA=()

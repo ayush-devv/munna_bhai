@@ -124,6 +124,11 @@ export const api = {
   clearApiKey: () => invoke<void>("clear_api_key"),
   requestPermission: () => invoke<boolean>("request_permission"),
   openPermissionSettings: () => invoke<void>("open_permission_settings"),
+  relaunchApp: () => invoke<void>("relaunch_app"),
+  showArrowCursor: () => invoke<void>("show_arrow_cursor"),
+  getPanelSize: () => invoke<{ width: number; height: number }>("get_panel_size"),
+  resizePanel: (width: number, height: number) =>
+    invoke<void>("resize_panel", { width, height }),
   devTrigger: (mode: DevMode) => invoke<void>("dev_trigger", { mode }),
 };
 

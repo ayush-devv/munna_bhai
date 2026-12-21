@@ -17,6 +17,10 @@
     "allow-clear-api-key",
     "allow-request-permission",
     "allow-open-permission-settings",
+    "allow-relaunch-app",
+    "allow-show-arrow-cursor",
+    "allow-get-panel-size",
+    "allow-resize-panel",
     "allow-dev-trigger",
     "allow-toggle-panel-lock"
   ]

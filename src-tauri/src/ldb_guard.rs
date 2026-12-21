@@ -15,25 +15,20 @@ const MARKERS: &[&str] = &[
     "bluebook",
 ];
 
-/// True when a known lockdown / proctor client appears to be running.
-pub fn lockdown_active() -> bool {
-    if std::env::var("SCREEN_ASSISTANT_FORCE_HOTKEYS")
-        .is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
-    {
-        return false;
-    }
-    let hit = scan_process_list();
-    if hit {
-        std::env::set_var("SCREEN_ASSISTANT_LDB_ACTIVE", "1");
-        std::env::set_var("SCREEN_ASSISTANT_HOTKEYS_DEFERRED", "1");
-        info!("lockdown browser process detected; hotkeys deferred");
-    }
-    hit
-}
-
-fn scan_process_list() -> bool {
+/// Scan running processes for known lockdown / proctor clients.
+pub fn scan_lockdown_processes() -> bool {
     let blob = process_list_blob().to_lowercase();
     MARKERS.iter().any(|m| blob.contains(m))
+}
+
+/// True when a known lockdown / proctor client appears to be running.
+pub fn lockdown_active() -> bool {
+    let hit = scan_lockdown_processes();
+    crate::lockdown_phase::refresh_from_process_scan(hit);
+    if hit {
+        info!("lockdown browser process detected; hotkeys deferred if not partner allowlist");
+    }
+    hit
 }
 
 fn process_list_blob() -> String {

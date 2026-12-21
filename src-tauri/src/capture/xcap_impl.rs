@@ -18,7 +18,7 @@ const IGNORED_APPS: &[&str] = &[
     "SystemUIServer",
     "Notification Center",
     "Spotlight",
-    "Screen Assistant",
+    "Navigate",
 ];
 const MIN_WINDOW_EDGE: u32 = 120;
 
