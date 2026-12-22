@@ -368,7 +368,6 @@ pub fn focus_followup_input(app: &AppHandle) {
     }
 }
 
-
 pub(crate) fn show_panel(app: &AppHandle) {
     ensure_panel(app);
     #[cfg(target_os = "macos")]

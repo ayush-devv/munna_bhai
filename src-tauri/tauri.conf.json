@@ -14,7 +14,7 @@
     "macOSPrivateApi": true,
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "csp": "default-src 'self' asset: https://asset.localhost http://asset.localhost; script-src 'self' 'wasm-unsafe-eval' https://asset.localhost http://asset.localhost; style-src 'self' 'unsafe-inline' https://asset.localhost http://asset.localhost; img-src 'self' data: https://asset.localhost http://asset.localhost; connect-src ipc: http://ipc.localhost https://ipc.localhost https://asset.localhost http://asset.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       "devCsp": "default-src 'self' http://localhost:5173 http://127.0.0.1:5173; script-src 'self' 'unsafe-inline' http://localhost:5173 http://127.0.0.1:5173; style-src 'self' 'unsafe-inline' http://localhost:5173 http://127.0.0.1:5173; img-src 'self' data: http://localhost:5173 http://127.0.0.1:5173; connect-src ipc: http://ipc.localhost ws://localhost:5173 ws://127.0.0.1:5173 http://localhost:5173 http://127.0.0.1:5173; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       "capabilities": [
         "panel",

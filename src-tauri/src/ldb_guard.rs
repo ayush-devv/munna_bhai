@@ -3,25 +3,15 @@
 use tracing::info;
 
 const MARKERS: &[&str] = &[
-    "respondus",
-    "lockdown",
-    "honorlock",
-    "examsoft",
-    "safeexambrowser",
-    "proctorio",
-    "proctortrack",
-    "mettl",
-    "psi bridge",
-    "bluebook",
+    "respondus", "lockdown", "honorlock", "examsoft", "safeexambrowser",
+    "proctorio", "proctortrack", "mettl", "psi bridge", "bluebook",
 ];
 
-/// Scan running processes for known lockdown / proctor clients.
 pub fn scan_lockdown_processes() -> bool {
     let blob = process_list_blob().to_lowercase();
     MARKERS.iter().any(|m| blob.contains(m))
 }
 
-/// True when a known lockdown / proctor client appears to be running.
 pub fn lockdown_active() -> bool {
     let hit = scan_lockdown_processes();
     crate::lockdown_phase::refresh_from_process_scan(hit);
