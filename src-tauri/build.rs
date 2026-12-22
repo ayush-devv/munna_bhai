@@ -17,6 +17,7 @@ fn main() {
             "show_arrow_cursor",
             "get_panel_size",
             "resize_panel",
+            "toggle_panel_lock",
             "dev_trigger",
             "region_selected",
             "region_cancel",

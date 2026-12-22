@@ -23,5 +23,13 @@
     "allow-resize-panel",
     "allow-dev-trigger",
     "allow-toggle-panel-lock"
-  ]
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:17999/**",
+      "http://localhost:17999/**",
+      "http://127.0.0.1:5173/**",
+      "http://localhost:5173/**"
+    ]
+  }
 }
