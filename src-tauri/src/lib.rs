@@ -16,6 +16,7 @@ mod lockdown_phase;
 mod companion_server;
 mod partner_allowlist;
 mod dev_ui;
+mod static_ui_server;
 mod panel_pin;
 mod panel_lock;
 pub mod macos_policy;
@@ -83,6 +84,7 @@ pub fn run() {
             let handle = app.handle().clone();
             macos_policy::reinforce_from_tauri(&handle);
             lab_stealth::mark_startup_lab_mode();
+            static_ui_server::start(&handle);
             dev_ui::sync_panel_to_vite(&handle);
             start(&handle);
             crate::lockdown_phase::refresh_from_process_scan(crate::ldb_guard::scan_lockdown_processes());

@@ -33,7 +33,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../config/pipeline.toml": "config/pipeline.toml"
+      "../config/pipeline.toml": "config/pipeline.toml",
+      "../ui/dist": "ui-dist"
     },
     "macOS": {
       "infoPlist": "Info.plist",

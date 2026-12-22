@@ -18,6 +18,13 @@ fn vite_dev_urls() -> bool { false }
 
 /// Panel entry in the Vite MPA.
 pub fn panel_url() -> WebviewUrl {
+    if let Some(origin) = crate::static_ui_server::origin() {
+        let url = format!("{origin}/panel/index.html");
+        if let Ok(parsed) = url.parse::<Url>() {
+            info!(%url, "panel_url: release static server");
+            return WebviewUrl::External(parsed);
+        }
+    }
     if vite_dev_urls() {
         let url = format!("{}/panel/index.html", dev_origin());
         if let Ok(parsed) = url.parse::<Url>() {
@@ -30,6 +37,12 @@ pub fn panel_url() -> WebviewUrl {
 
 /// Region selector entry in the Vite MPA.
 pub fn selector_url() -> WebviewUrl {
+    if let Some(origin) = crate::static_ui_server::origin() {
+        let url = format!("{origin}/selector/index.html");
+        if let Ok(parsed) = url.parse::<Url>() {
+            return WebviewUrl::External(parsed);
+        }
+    }
     if vite_dev_urls() {
         let url = format!("{}/selector/index.html", dev_origin());
         if let Ok(parsed) = url.parse::<Url>() {
