@@ -86,7 +86,16 @@ pub fn panel_ui_label(app: &AppHandle) -> &'static str {
     PANEL
 }
 
+
+/// Release `.app` uses bundled `panel/index.html`; NSPanel PanelBuilder often shows a blank webview with the asset protocol.
+pub fn bundled_release_panel() -> bool {
+    !cfg!(debug_assertions)
+}
+
 pub fn ensure_nspanel(app: &AppHandle) {
+    if bundled_release_panel() {
+        return;
+    }
     if app.get_webview_panel(PANEL).is_ok() {
         return;
     }
@@ -260,6 +269,10 @@ fn build_native_panel(app: &AppHandle) {
 /// macOS setup: only PanelBuilder path (green fullscreen needs real NSPanel from birth).
 pub fn bootstrap_from_scratch(app: &AppHandle) {
     teardown_panel(app);
+    if bundled_release_panel() {
+        crate::ensure_panel(app);
+        return;
+    }
     build_native_panel(app);
 }
 

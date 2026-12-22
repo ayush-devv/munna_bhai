@@ -95,7 +95,11 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             {
-                panel_nspanel::bootstrap_from_scratch(&handle);
+                if panel_nspanel::bundled_release_panel() {
+                    ensure_panel(&handle);
+                } else {
+                    panel_nspanel::bootstrap_from_scratch(&handle);
+                }
             }
             #[cfg(not(target_os = "macos"))]
             if let Some(panel) = app.get_webview_window(PANEL) {
@@ -405,13 +409,15 @@ pub(crate) fn show_panel(app: &AppHandle) {
 pub fn ensure_panel(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
-        panel_nspanel::ensure_nspanel(app);
-        if let Ok(p) = tauri_nspanel::ManagerExt::get_webview_panel(app, PANEL) {
-            if let Some(w) = p.to_window() {
-                panel_pin::pin_panel_to_primary(app, &w);
-                panel_lock::enforce_if_locked(app, &w);
+        if !panel_nspanel::bundled_release_panel() {
+            panel_nspanel::ensure_nspanel(app);
+            if let Ok(p) = tauri_nspanel::ManagerExt::get_webview_panel(app, PANEL) {
+                if let Some(w) = p.to_window() {
+                    panel_pin::pin_panel_to_primary(app, &w);
+                    panel_lock::enforce_if_locked(app, &w);
+                }
+                return;
             }
-            return;
         }
     }
     if let Some(w) = app.get_webview_window(PANEL) {
